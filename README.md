@@ -1,7 +1,5 @@
 # Curve
 
-> Analog photography is expensive enough, treatment should be free.
-
 Curve transforme les scans de vos négatifs en photos positives, prêtes à être
 partagées ou retouchées. Il fonctionne sur votre ordinateur, sans abonnement
 ni compte.
