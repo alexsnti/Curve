@@ -1,47 +1,47 @@
-# Curve — convertisseur gratuit de négatifs argentiques
+# Curve : un convertisseur gratuit de négatifs argentiques
 
 Français · [English](README.md)
 
-**Curve transforme les scans de vos négatifs en photos positives, prêtes à être partagées ou retouchées.**
-C'est une application gratuite pour Windows et macOS : pas d'abonnement, pas de compte, tout se passe sur votre ordinateur.
+Curve transforme les scans de négatifs en photos positives. C'est une application de bureau pour Windows et macOS, gratuite, sans compte ni abonnement, et vos fichiers restent sur votre ordinateur.
 
-Elle fonctionne avec les négatifs couleur, les négatifs noir et blanc et les diapositives,
-scannés avec un appareil photo (RAW, TIFF, JPEG) ou un scanner de films.
+Elle gère les négatifs couleur, les négatifs noir et blanc et les diapositives, que vous les ayez passés au scanner ou photographiés avec un appareil numérique.
 
 [**Télécharger la dernière version**](https://github.com/alexsnti/Curve/releases/latest)
 
-## Ce que Curve fait
+## Comment ça marche
 
-- **Convertir un négatif** en positif, en couleur, en noir et blanc ou en diapositive, avec des profils de films et des styles de tirage
-- **Recadrer** la zone utile, sans les bords de la pellicule : Curve peut proposer un cadre à l'ouverture
-- **Retoucher** : lumière, couleur, courbes, détail, grain, vignettage, étalonnage, TSL, et presets Lightroom (`.xmp`, `.lrtemplate`)
-- **Effacer les poussières** avec un pinceau : un clic par point, avec zoom
-- **Exporter** en TIFF 16 bits (profil sRGB) ou en JPEG
-- **Parle anglais, français et espagnol** : la langue se choisit en haut à droite
+Le recadrage vient d'abord, et il compte plus qu'on ne croit : les bords de la pellicule faussent l'analyse. Curve propose donc un cadre à l'ouverture du scan, que vous ajustez avec les poignées.
 
-Curve lit les scans en TIFF et JPEG, ainsi que les fichiers bruts de la plupart des appareils photo (RAF, NEF, CR3, ARW, DNG…).
+Vous réglez ensuite la conversion : type de film, rendu du film, style de tirage, balance des blancs. Curve inverse le scan à partir de la densité du film plutôt que par une simple inversion, ce qui explique que les couleurs tiennent.
 
-## Utiliser Curve
+Quand le positif vous convient, vous passez à la retouche. Exposition, couleur, courbe des tons, détail, grain, vignettage, étalonnage et TSL y sont, et les presets Lightroom (`.xmp`, `.lrtemplate`) s'importent tels quels. Un pinceau correcteur retire les poussières : un clic par point, avec zoom. L'export se fait en TIFF 16 bits (sRGB) ou en JPEG.
 
-1. **Ouvrez** un scan : bouton Ouvrir, ou glissez le fichier dans la fenêtre.
-2. Vérifiez le **recadrage** : Curve propose un cadre. Ajustez-le avec les poignées, puis **Appliquer**.
-3. Réglez la **conversion** (type de film, couleur, lumière et contraste).
-4. Pour retoucher, cliquez sur **Passer à la retouche** : l'image positive s'ouvre à l'étape Retoucher.
+L'interface existe en anglais, en français et en espagnol ; le menu de langue est en haut à droite.
+
+## Formats
+
+Curve ouvre les TIFF, les JPEG et les RAW (RAF, NEF, CR3, ARW, DNG et d'autres). Les RAF de Fuji sont les plus testés ; les autres marques passent par le même décodeur mais ont été moins éprouvées, donc signalez-le si l'une d'elles donne un mauvais rendu.
+
+## Utilisation
+
+1. **Ouvrez** un scan avec le bouton Ouvrir, ou glissez le fichier dans la fenêtre.
+2. Vérifiez le **recadrage**. Ajustez le cadre proposé avec les poignées, puis **Appliquer**.
+3. Réglez la **conversion**.
+4. Cliquez sur **Passer à la retouche** pour ouvrir l'image positive et la retoucher.
 5. **Exportez** en TIFF ou en JPEG.
 
-Raccourcis : **Ctrl+O** ouvrir, **Ctrl+E** exporter, **N** basculer entre converti et original,
-**Entrée** valider un recadrage, **Échap** annuler.
+Raccourcis : **Ctrl+O** ouvrir, **Ctrl+E** exporter, **N** basculer entre converti et original, **Entrée** valider un recadrage, **Échap** annuler.
 
 ## Installer
 
-Téléchargez l'installateur sur la [page des versions](https://github.com/alexsnti/Curve/releases/latest) :
+Téléchargez l'installateur sur la [page des versions](https://github.com/alexsnti/Curve/releases/latest).
 
-- **Windows** : lancez `Curve-Setup-*.exe` (ou décompressez la version portable). Windows peut signaler que l'application n'est pas signée : cliquez sur *Informations complémentaires*, puis *Exécuter quand même*.
+- **Windows** : lancez `Curve-Setup-*.exe`, ou décompressez la version portable. L'application n'est pas encore signée, donc Windows vous avertira : cliquez sur *Informations complémentaires*, puis *Exécuter quand même*.
 - **macOS** : ouvrez `Curve-*.dmg` et glissez Curve dans Applications. Au premier lancement, faites un clic droit sur Curve, puis *Ouvrir*.
 
-## Installer depuis les sources
+## Compiler depuis les sources
 
-Curve est écrit en Rust. Installez la [chaîne Rust](https://rustup.rs), puis, depuis le dossier du projet :
+Curve est écrit en Rust. Installez la [chaîne Rust](https://rustup.rs), puis lancez depuis le dossier du projet :
 
 ```powershell
 cargo run --release -p curve-gui
@@ -51,4 +51,4 @@ La première compilation prend quelques minutes.
 
 ## Licence
 
-À définir.
+Aucune pour l'instant.

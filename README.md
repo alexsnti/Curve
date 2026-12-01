@@ -1,48 +1,47 @@
-# Curve — free film negative converter
+# Curve: a free film negative converter
 
 [Français](README.fr.md) · English
 
-**Curve turns scans of your film negatives into positive photos, ready to share or retouch.**
-It is a free desktop app for Windows and macOS: no subscription, no account, everything runs on your computer.
+Curve turns scans of film negatives into positives. It's a desktop app for Windows and macOS, free, with no account and no subscription, and your files stay on your computer.
 
-Works with color negatives, black-and-white negatives and slides, from a camera scan
-(RAW, TIFF, JPEG) or a dedicated film scanner.
+It works with color negatives, black-and-white negatives and slides, whether you scanned them on a film scanner or photographed them with a digital camera.
 
 [**Download the latest release**](https://github.com/alexsnti/Curve/releases/latest)
 
-## What Curve does
+## How it works
 
-- **Convert negatives to positives**: color, black-and-white or slide, with film profiles and print styles
-- **Crop** to the useful area, without the film borders: Curve can suggest a frame when you open a scan
-- **Retouch**: exposure, color, tone curve, detail, grain, vignetting, color grading, HSL, and Lightroom presets (`.xmp`, `.lrtemplate`)
-- **Remove dust** with a healing brush: one click per spot, with zoom
-- **Export** to 16-bit TIFF (sRGB) or JPEG
-- **Speaks English, French and Spanish**: pick the language at the top right
+Cropping comes first, and it matters more than it looks: the film borders throw off the analysis, so Curve suggests a frame when you open a scan and you adjust it with the handles.
 
-Curve reads TIFF and JPEG scans, and RAW files from most cameras (RAF, NEF, CR3, ARW, DNG…).
-Scanning negatives with a digital camera (DSLR or mirrorless, "camera scanning") is a first-class use case.
+Then you set up the conversion: film type, a film look, a print style, white balance. Curve inverts the scan using the film's density instead of a plain invert, which is why colors hold up.
 
-## How to use it
+When the positive looks right, you move on to retouching. Exposure, color, tone curve, detail, grain, vignetting, color grading and HSL are all there, and Lightroom presets (`.xmp`, `.lrtemplate`) import as they are. A healing brush removes dust: one click per spot, with zoom. Export is 16-bit TIFF (sRGB) or JPEG.
 
-1. **Open** a scan: use the Open button, or drag the file into the window.
-2. Check the **crop**: Curve suggests a frame. Adjust it with the handles, then **Apply**.
-3. Set up the **conversion** (film type, color, light and contrast).
-4. To retouch, click **Go to retouching**: the positive image opens in the Retouch step.
+The interface comes in English, French and Spanish; the language menu is at the top right.
+
+## Formats
+
+Curve opens TIFF, JPEG and RAW (RAF, NEF, CR3, ARW, DNG and others). Fuji RAF files are the ones tested most; other brands go through the same decoder but have seen less testing, so tell us if one looks wrong.
+
+## Using it
+
+1. **Open** a scan with the Open button, or drag the file into the window.
+2. Check the **crop**. Adjust the suggested frame with the handles, then **Apply**.
+3. Set up the **conversion**.
+4. Click **Go to retouching** to open the positive image and edit it.
 5. **Export** to TIFF or JPEG.
 
-Shortcuts: **Ctrl+O** open, **Ctrl+E** export, **N** switch between converted and original,
-**Enter** confirm a crop, **Esc** cancel.
+Shortcuts: **Ctrl+O** open, **Ctrl+E** export, **N** switch between converted and original, **Enter** confirm a crop, **Esc** cancel.
 
 ## Install
 
-Download the installer from the [Releases page](https://github.com/alexsnti/Curve/releases/latest):
+Grab the installer from the [Releases page](https://github.com/alexsnti/Curve/releases/latest).
 
-- **Windows**: run `Curve-Setup-*.exe` (or unzip the portable build). Windows may warn that the app is unsigned: click *More info*, then *Run anyway*.
+- **Windows**: run `Curve-Setup-*.exe`, or unzip the portable build. The app isn't signed yet, so Windows will warn you: click *More info*, then *Run anyway*.
 - **macOS**: open `Curve-*.dmg` and drag Curve into Applications. On first launch, right-click Curve and choose *Open*.
 
 ## Build from source
 
-Curve is written in Rust. Install the [Rust toolchain](https://rustup.rs), then from the project folder:
+Curve is written in Rust. Install the [Rust toolchain](https://rustup.rs), then run this from the project folder:
 
 ```powershell
 cargo run --release -p curve-gui
@@ -52,4 +51,4 @@ The first build takes a few minutes.
 
 ## License
 
-Not defined yet.
+None yet.
