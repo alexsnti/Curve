@@ -93,8 +93,16 @@ jobs:
           generate_release_notes: true
           files: dist/*
           body: |
-            ## Installation
+            **Curve** is a free film negative converter for Windows and macOS: convert, crop, retouch and export your negative scans. The app speaks English, French and Spanish.
 
-            - **Windows** : lancez `Curve-Setup-*.exe`. Windows peut afficher « Windows a protégé votre ordinateur » : cliquez sur *Informations complémentaires*, puis *Exécuter quand même*. L'application n'est pas encore signée.
-            - **macOS** : ouvrez `Curve-*.dmg` et glissez Curve dans Applications. Au premier lancement, faites un clic droit sur Curve, puis *Ouvrir*. L'application n'est pas encore signée par Apple.
+            ## Install
+
+            - **Windows**: run `Curve-Setup-*.exe`. If Windows says it protected your PC, click *More info*, then *Run anyway* (the app is not signed yet).
+            - **macOS**: open `Curve-*.dmg` and drag Curve into Applications. On first launch, right-click Curve and choose *Open* (the app is not signed by Apple yet).
+            - **Windows, no install**: unzip `Curve-*-windows-portable.zip` and run `curve-gui.exe`.
+
+            ## Installation (français)
+
+            - **Windows** : lancez `Curve-Setup-*.exe`. Si Windows affiche « Windows a protégé votre ordinateur », cliquez sur *Informations complémentaires*, puis *Exécuter quand même*.
+            - **macOS** : ouvrez `Curve-*.dmg` et glissez Curve dans Applications. Au premier lancement, clic droit sur Curve, puis *Ouvrir*.
             - **Windows sans installation** : décompressez `Curve-*-windows-portable.zip` et lancez `curve-gui.exe`.

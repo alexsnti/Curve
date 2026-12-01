@@ -1,43 +1,55 @@
-# Curve
+# Curve — free film negative converter
 
-Curve transforme les scans de vos négatifs en photos positives, prêtes à être
-partagées ou retouchées. Il fonctionne sur votre ordinateur, sans abonnement
-ni compte.
+[Français](README.fr.md) · English
 
-## Ce que Curve fait
+**Curve turns scans of your film negatives into positive photos, ready to share or retouch.**
+It is a free desktop app for Windows and macOS: no subscription, no account, everything runs on your computer.
 
-- **Convertir un négatif** en positif, en couleur, en noir et blanc ou en diapositive
-- **Recadrer** la zone utile, sans les bords de la pellicule : Curve peut proposer un cadre à l'ouverture
-- **Choisir un rendu** : profils de films, courbes de tons, balance des blancs
-- **Retoucher** : lumière, couleur, courbes, détail, grain, vignettage, et presets Lightroom (`.xmp`, `.lrtemplate`)
-- **Effacer les poussières** avec un pinceau : un clic par point, avec zoom
-- **Exporter** en TIFF 16 bits (profil sRGB) ou en JPEG
+Works with color negatives, black-and-white negatives and slides, from a camera scan
+(RAW, TIFF, JPEG) or a dedicated film scanner.
 
-Curve lit les scans en TIFF et JPEG, ainsi que les fichiers bruts de la plupart
-des appareils photo (RAF, NEF, CR3, ARW, DNG…).
+[**Download the latest release**](https://github.com/alexsnti/Curve/releases/latest)
 
-## Utiliser Curve
+## What Curve does
 
-1. Ouvrez un scan : bouton **Ouvrir**, ou glissez le fichier dans la fenêtre.
-2. Vérifiez le **recadrage** : Curve propose un cadre. Ajustez-le avec les poignées, puis **Appliquer**.
-3. Réglez la **conversion** dans l'onglet NÉGATIF.
-4. Pour retoucher, cliquez sur **Générer le JPG** : l'image s'ouvre dans l'onglet RETOUCHE.
-5. Exportez en TIFF ou en JPEG avec **Exporter**.
+- **Convert negatives to positives**: color, black-and-white or slide, with film profiles and print styles
+- **Crop** to the useful area, without the film borders: Curve can suggest a frame when you open a scan
+- **Retouch**: exposure, color, tone curve, detail, grain, vignetting, color grading, HSL, and Lightroom presets (`.xmp`, `.lrtemplate`)
+- **Remove dust** with a healing brush: one click per spot, with zoom
+- **Export** to 16-bit TIFF (sRGB) or JPEG
+- **Speaks English, French and Spanish**: pick the language at the top right
 
-Raccourcis utiles : **Ctrl+O** ouvrir, **Ctrl+E** exporter, **N** basculer
-entre positif et négatif, **Entrée** valider un recadrage, **Échap** annuler.
+Curve reads TIFF and JPEG scans, and RAW files from most cameras (RAF, NEF, CR3, ARW, DNG…).
+Scanning negatives with a digital camera (DSLR or mirrorless, "camera scanning") is a first-class use case.
 
-## Installer depuis les sources
+## How to use it
 
-Curve est écrit en Rust. Pour le compiler, installez la [chaîne Rust](https://rustup.rs),
-puis, depuis le dossier du projet :
+1. **Open** a scan: use the Open button, or drag the file into the window.
+2. Check the **crop**: Curve suggests a frame. Adjust it with the handles, then **Apply**.
+3. Set up the **conversion** (film type, color, light and contrast).
+4. To retouch, click **Go to retouching**: the positive image opens in the Retouch step.
+5. **Export** to TIFF or JPEG.
+
+Shortcuts: **Ctrl+O** open, **Ctrl+E** export, **N** switch between converted and original,
+**Enter** confirm a crop, **Esc** cancel.
+
+## Install
+
+Download the installer from the [Releases page](https://github.com/alexsnti/Curve/releases/latest):
+
+- **Windows**: run `Curve-Setup-*.exe` (or unzip the portable build). Windows may warn that the app is unsigned: click *More info*, then *Run anyway*.
+- **macOS**: open `Curve-*.dmg` and drag Curve into Applications. On first launch, right-click Curve and choose *Open*.
+
+## Build from source
+
+Curve is written in Rust. Install the [Rust toolchain](https://rustup.rs), then from the project folder:
 
 ```powershell
 cargo run --release -p curve-gui
 ```
 
-La première compilation prend quelques minutes.
+The first build takes a few minutes.
 
-## Licence
+## License
 
-À définir.
+Not defined yet.
