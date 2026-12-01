@@ -1,9 +1,9 @@
-//! Essai de détection de poussières : points clairs, petits et isolés sur le positif.
-//! Usage : dust_sheet <dossier> <sortie.jpg> [seuil] [aire_max]
+//! Dust detection trial: bright, small, isolated spots on the positive.
+//! Usage: dust_sheet <folder> <output.jpg> [threshold] [max_area]
 use curve_core::*;
 use curve_io::{autocrop::detect_frame, load_rgb16, CropNorm, Rgb16};
 
-/// Moyenne glissante carrée par tables de sommes (bords répétés).
+/// Square moving average using sum tables (edges replicated).
 fn box_mean(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let mut sat = vec![0f64; (w + 1) * (h + 1)];
     for y in 0..h {
@@ -45,7 +45,7 @@ fn main() {
 
     for (k, f) in files.iter().enumerate() {
         let full = load_rgb16(f).unwrap();
-        // même cadre que l'app : détection, sinon image entière
+        // same frame as the app: detection, otherwise the whole image
         let crop = detect_frame(&full).map(|c| CropNorm { x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1 });
         let src = match crop {
             Some(c) => curve_io::crop_rgb16(&full, c),
@@ -65,9 +65,9 @@ fn main() {
         let y: Vec<f32> = (0..n)
             .map(|i| 0.2126 * img.data[i] + 0.7152 * img.data[n + i] + 0.0722 * img.data[2 * n + i])
             .collect();
-        // fond local (rayon 6 px) : un point de poussière est nettement plus clair que son voisinage
+        // local background (6 px radius): a dust spot is clearly brighter than its surroundings
         let bg = box_mean(&y, w, h, 2);
-        // zones unies seulement : écart-type local faible sur 9x9 (hors point lui-même)
+        // flat areas only: low local standard deviation over 9x9 (excluding the spot itself)
         let sq: Vec<f32> = y.iter().map(|v| v * v).collect();
         let m9 = box_mean(&y, w, h, 4);
         let m9sq = box_mean(&sq, w, h, 4);
@@ -76,9 +76,9 @@ fn main() {
             .collect();
         let cand: Vec<bool> = (0..n).map(|i| y[i] - bg[i] > thr && flat[i]).collect();
 
-        // composantes connexes : on garde les petites
+        // connected components: keep the small ones
         let mut seen = vec![false; n];
-        let mut marks: Vec<(usize, usize, usize)> = Vec::new(); // (cx, cy, rayon)
+        let mut marks: Vec<(usize, usize, usize)> = Vec::new(); // (cx, cy, radius)
         for s in 0..n {
             if !cand[s] || seen[s] {
                 continue;
@@ -110,14 +110,14 @@ fn main() {
                 }
             }
             let (bw, bh) = (maxx - minx + 1, maxy - miny + 1);
-            // poussière : petite, compacte, pas une bande
+            // dust: small, compact, not a band
             if area <= area_max && bw <= 12 && bh <= 12 && (bw as f32) / (bh as f32) < 2.5 && (bh as f32) / (bw as f32) < 2.5 {
                 marks.push((sx / area, sy / area, bw.max(bh) / 2 + 3));
             }
         }
-        println!("{:<22} {} point(s) détecté(s)", f.file_name().unwrap().to_string_lossy(), marks.len());
+        println!("{:<22} {} spot(s) detected", f.file_name().unwrap().to_string_lossy(), marks.len());
 
-        // planche : positif (gamma 2.2 déjà appliqué) + cercles rouges
+        // sheet: positive (gamma 2.2 already applied) + red circles
         let (ox0, oy0) = ((k % cols) * cell, (k / cols) * cell);
         let scale = (cell as f32 - 8.0) / w.max(h) as f32;
         let (tw, th_h) = ((w as f32 * scale) as usize, (h as f32 * scale) as usize);

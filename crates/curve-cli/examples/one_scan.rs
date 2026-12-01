@@ -1,4 +1,4 @@
-//! Positif d'un scan, cadre détecté, en miniature de taille choisie. Usage : one_scan <scan> <sortie.jpg> <taille>
+//! Positive of a scan, detected frame, as a thumbnail of chosen size. Usage: one_scan <scan> <output.jpg> <size>
 use curve_core::*;
 use curve_io::{autocrop::detect_frame, load_rgb16, CropNorm, Rgb16};
 fn main() {

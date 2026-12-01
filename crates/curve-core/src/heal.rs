@@ -1,15 +1,15 @@
-//! Correction ponctuelle (poussières, poils) : un disque est comblé par une
-//! zone voisine de texture semblable, raccordée en douceur au contour.
+//! Spot healing (dust, hairs): a disc is filled with a neighboring
+//! area of similar texture, blended smoothly into its outline.
 //!
-//! Pour chaque point, on compare le contour du disque (24 échantillons) à celui
-//! de plusieurs zones candidates autour, on garde la plus proche, puis on
-//! recopie ses pixels en corrigeant l'écart de teinte moyen. Un dégradé (ciel)
-//! est ainsi prolongé sans marche visible.
+//! For each spot, the disc outline (24 samples) is compared with that of
+//! several candidate areas around it; the closest one is kept, then its
+//! pixels are copied over, correcting the mean tone difference. A gradient (sky)
+//! is thus continued without a visible step.
 
 use crate::image::Image3;
 
-/// Un point à corriger. `x`, `y` : position dans l'image (0..1) ; `r` : rayon,
-/// en fraction de la largeur de l'image.
+/// A spot to heal. `x`, `y`: position in the image (0..1); `r`: radius,
+/// as a fraction of the image width.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spot {
     pub x: f32,
@@ -25,14 +25,14 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Applique les corrections dans l'ordre.
+/// Applies the corrections in order.
 pub fn heal_spots(img: &mut Image3, spots: &[Spot]) {
     for s in spots {
         heal_one(img, *s);
     }
 }
 
-/// Échantillons du contour (rayon 1,3 r) autour de (px, py) ; `None` si l'un sort de l'image.
+/// Outline samples (radius 1.3 r) around (px, py); `None` if any falls outside the image.
 fn ring(img: &Image3, px: f32, py: f32, r: f32) -> Option<Vec<[f32; 3]>> {
     let (w, h) = (img.w as i64, img.h as i64);
     let n = img.plane_len();
@@ -72,8 +72,8 @@ fn heal_one(img: &mut Image3, s: Spot) {
     let Some(dst_ring) = ring(img, cx, cy, r) else { return };
     let dst_mean = mean(&dst_ring);
 
-    // meilleure zone voisine : contour le plus proche de celui du point
-    let mut best: Option<(f32, f32, f32, Vec<[f32; 3]>)> = None; // (score, x, y, contour)
+    // best neighboring area: outline closest to that of the spot
+    let mut best: Option<(f32, f32, f32, Vec<[f32; 3]>)> = None; // (score, x, y, outline)
     for &dist in &[2.6f32, 3.6, 5.0] {
         for k in 0..16 {
             let t = k as f32 / 16.0 * std::f32::consts::TAU;
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn follows_a_gradient_without_a_step() {
-        // dégradé horizontal : la zone comblée garde la valeur locale (correction de moyenne)
+        // horizontal gradient: the filled area keeps the local value (mean correction)
         let mut img = gradient(300, 120);
         let expected: Vec<f32> = (90..=110).map(|x| img.data[60 * 300 + x]).collect();
         blob(&mut img, 100, 60, 3, 0.0);
@@ -181,7 +181,7 @@ mod tests {
         blob(&mut img, 100, 100, 3, 1.0);
         let with_blob = img.data.clone();
         heal_spots(&mut img, &[Spot { x: 100.0 / 199.0, y: 100.0 / 199.0, r: 0.02 }]);
-        // loin du point (> 3 rayons), rien n'a changé
+        // far from the spot (> 3 radii), nothing changed
         for y in 0..200usize {
             for x in 0..200usize {
                 if (x as f32 - 100.0).hypot(y as f32 - 100.0) > 12.0 {
@@ -196,6 +196,6 @@ mod tests {
         let mut img = gradient(50, 50);
         let before = img.data.clone();
         heal_spots(&mut img, &[Spot { x: 0.0, y: 0.0, r: 0.2 }, Spot { x: 1.0, y: 1.0, r: 0.5 }]);
-        assert_eq!(img.data.len(), before.len()); // pas de panique, image de même taille
+        assert_eq!(img.data.len(), before.len()); // no panic, image of the same size
     }
 }

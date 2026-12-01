@@ -1,71 +1,71 @@
-//! Analyse du scan : densités film, bordure de film, balance des blancs.
+//! Scan analysis: film densities, film border, white balance.
 
 use crate::image::Image3;
 use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorModel {
-    /// Négatif couleur (inversion par densité par canal)
+    /// Color negative (per-channel density inversion)
     Negative,
-    /// Négatif noir & blanc (inversion par densité de luminance)
+    /// Black & white negative (luminance density inversion)
     NegativeBW,
-    /// Diapositive / positif (étirement sans inversion)
+    /// Slide / positive (stretch without inversion)
     Slide,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WBMode {
-    /// pas de balance des blancs
+    /// no white balance
     None,
-    /// point blanc dynamique (proxy film-base / hautes lumières)
+    /// dynamic white point (film-base / highlights proxy)
     Dynamic,
-    /// zone mi-tones (pondération gaussienne autour du quantile 50%)
+    /// midtone zone (Gaussian weighting around the 50% quantile)
     Midtone,
-    /// zone ombres (autour du quantile 25%)
+    /// shadow zone (around the 25% quantile)
     Shadow,
-    /// zone hautes lumières (autour du quantile 75%)
+    /// highlight zone (around the 75% quantile)
     Highlight,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TonePreset {
-    /// sans courbe tonale
+    /// no tone curve
     Linear,
-    /// légère ouverture des noirs, doux
+    /// slightly opened blacks, soft
     Soft,
-    /// plat façon log : noirs relevés, mids neutres
+    /// flat, log-style: lifted blacks, neutral mids
     Cinematic,
-    /// contrasté, noirs resserrés
+    /// contrasty, crushed blacks
     Deep,
-    /// courbe de tirage papier : diaph réguliers (défaut NLP-like avec base
-    /// curve équivalente) ; appliquée sur l'inversé linéaire
+    /// paper print curve: even stops (NLP-like default with equivalent base
+    /// curve); applied on the linear inverted image
     Print,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ConvertOptions {
-    /// Gamma de décodage du scan : V_lin = V_enc ^ gamma_in.
+    /// Scan decoding gamma: V_lin = V_enc ^ gamma_in.
     pub gamma_in: f32,
     pub color_model: ColorModel,
     pub wb: WBMode,
-    /// Quantile des valeurs claires servant d'estimateur de film-base (sans bordure).
+    /// Quantile of bright values used as the film-base estimator (no border).
     pub white_q: f32,
-    /// Quantile de densité pour le film dMax (0..1).
+    /// Density quantile for the film dMax (0..1).
     pub black_q: f32,
-    /// Saturation avant analyse/inversion (1.0 = neutre).
+    /// Saturation before analysis/inversion (1.0 = neutral).
     pub pre_saturation: f32,
-    /// Détecter la bordure du film pour un d_min exact.
+    /// Detect the film border for an exact d_min.
     pub detect_border: bool,
-    /// Domaine d'inversion : densité (log) ou linéaire sur les valeurs.
+    /// Inversion domain: density (log) or linear on the values.
     pub inversion: InversionMode,
-    /// Gamma automatique type NLP (recentre les tons moyens à ~0.5 encodé).
+    /// NLP-style automatic gamma (recenters midtones at ~0.5 encoded).
     pub auto_tone: bool,
-    /// Gamma (pente H&D) nominal du film : densité par décade de
-    /// log-exposition. ~0.6 en C41 ; plus bas = image plus contrastée.
+    /// Nominal film gamma (H&D slope): density per decade of
+    /// log-exposure. ~0.6 in C41; lower = more contrasty image.
     pub film_gamma: f32,
-    /// Séparation des couleurs dans le domaine densité (1.0 = aucune).
-    /// Compense la diaphonie des colorants C41 (chaque colorant absorbe aussi
-    /// dans les autres canaux), qui ternit les couleurs après inversion.
+    /// Color separation in the density domain (1.0 = none).
+    /// Compensates the C41 dye crosstalk (each dye also absorbs
+    /// in the other channels), which dulls colors after inversion.
     pub color_separation: f32,
 }
 
@@ -89,36 +89,36 @@ impl Default for ConvertOptions {
 
 #[derive(Debug, Clone)]
 pub struct FilmAnalysis {
-    /// Densité film-base + voile, par canal.
+    /// Film-base + fog density, per channel.
     pub d_min: [f32; 3],
-    /// Densité max (zone la plus opaque), par canal.
+    /// Max density (most opaque area), per channel.
     pub d_max: [f32; 3],
-    /// Valeur linéaire de la base film (inversion en domaine valeur).
+    /// Linear value of the film base (value-domain inversion).
     pub base_val: [f32; 3],
-    /// Valeur linéaire du noir film (inversion en domaine valeur).
+    /// Linear value of the film black (value-domain inversion).
     pub black_val: [f32; 3],
 }
 
-/// Domaine d'inversion : densité (log, modèle physique du film) ou linéaire
-/// sur les valeurs (approche type courbes Lightroom, plus permissive).
+/// Inversion domain: density (log, physical film model) or linear
+/// on the values (Lightroom-curves-like approach, more permissive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InversionMode {
     Density,
     Linear,
 }
 
-/// Rapport de la dernière analyse (pour l'affichage de diagnostic GUI/CLI).
+/// Report of the last analysis (for GUI/CLI diagnostic display).
 pub static LAST_ANALYSIS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 const HIST_BINS: usize = 1 << 16;
 
-/// Densité photographique d'une valeur linéaire : D = -log10(V).
+/// Photographic density of a linear value: D = -log10(V).
 #[inline]
 pub fn density(v: f32) -> f32 {
     -v.clamp(1e-6, 1.0).log10()
 }
 
-/// Quantile d'une liste de valeurs (montant), via histogramme 65536 bins.
+/// Quantile of a list of values (ascending), via a 65536-bin histogram.
 pub fn slice_quantile(vals: impl ParallelIterator<Item = f32>, n: usize, q: f32) -> f32 {
     let vals: Vec<f32> = vals.collect();
     let mut hist = vec![0u32; HIST_BINS];
@@ -141,7 +141,7 @@ fn hist_quantile(hist: &[u32], n: usize, q: f32) -> f32 {
     1.0
 }
 
-/// Quantile des valeurs stockées, par canal.
+/// Quantile of the stored values, per channel.
 pub fn value_quantile(img: &Image3, q: f32) -> [f32; 3] {
     let n = img.plane_len();
     let vals: Vec<f32> = img
@@ -158,7 +158,7 @@ pub fn luminance(r: f32, g: f32, b: f32) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// Buffer de luminance (parallèle).
+/// Luminance buffer (parallel).
 pub fn luminance_map(img: &Image3) -> Vec<f32> {
     let n = img.plane_len();
     let mut out = vec![0f32; n];
@@ -169,7 +169,7 @@ pub fn luminance_map(img: &Image3) -> Vec<f32> {
     out
 }
 
-/// Seuil d'Otsu (séparation bimodale de l'histogramme de luminance).
+/// Otsu threshold (bimodal split of the luminance histogram).
 fn otsu_threshold(vals: &[f32]) -> f32 {
     let mut hist = [0u64; 256];
     for &v in vals {
@@ -205,11 +205,11 @@ fn otsu_threshold(vals: &[f32]) -> f32 {
     (thr / 255.0) as f32
 }
 
-/// Détecte la bordure du film : la grande zone claire ET PLATE proche des
-/// frames. Le seuil vient d'Otsu (bimodalité scène/film-base), pas d'un
-/// quantile — un seuil quantile déraille dès que la scène est claire.
+/// Detects the film border: the large bright AND FLAT area near the
+/// frames. The threshold comes from Otsu (scene/film-base bimodality), not from a
+/// quantile: a quantile threshold breaks down as soon as the scene is bright.
 ///
-/// Retourne (masque 0/1, Y) ou None si la zone n'est pas exploitable.
+/// Returns (0/1 mask, Y) or None if the area is not usable.
 pub fn detect_border_mask(img: &Image3) -> Option<(Vec<u8>, Vec<f32>)> {
     let n = img.plane_len();
     if n == 0 {
@@ -217,7 +217,7 @@ pub fn detect_border_mask(img: &Image3) -> Option<(Vec<u8>, Vec<f32>)> {
     }
     let y = luminance_map(img);
 
-    // Otsu : si l'image n'est pas bimodale (seuil extrême), pas de bordure fiable
+    // Otsu: if the image is not bimodal (extreme threshold), no reliable border
     let thr = otsu_threshold(&y);
     if thr < 0.05 || thr > 0.85 {
         return None;
@@ -234,18 +234,18 @@ pub fn detect_border_mask(img: &Image3) -> Option<(Vec<u8>, Vec<f32>)> {
         *m = (near_edge && y[i] >= thr_lo) as u8;
     });
 
-    // érosion x2 (hors-limites = vrai, la base film touche le cadre)
+    // erosion x2 (out of bounds = true, the film base touches the frame)
     for _ in 0..2 {
         mask = erode(&mask, w, h);
     }
-    // dilatation x1
+    // dilation x1
     mask = dilate(&mask, w, h);
 
-    // validation : couverture et clarté médiane (la base film est dans le haut
-    // de la distribution de luminance, même quand la scène est claire)
+    // validation: coverage and median brightness (the film base is in the top
+    // of the luminance distribution, even when the scene is bright)
     let count: usize = mask.iter().map(|&m| m as usize).sum();
     if count < n / 100 {
-        return None; // < 1 % : pas de bordure exploitable
+        return None; // < 1%: no usable border
     }
     let masked_y: Vec<f32> = y
         .iter()
@@ -288,12 +288,12 @@ fn dilate(m: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-/// Quantile sombre d'une liste de valeurs linéaires, en excluant l'éventuel
-/// pic de fond (noir du scanner / environnement autour de la pellicule),
-/// détecté par vallée dans l'histogramme de densités. Retourne la valeur.
+/// Dark quantile of a list of linear values, excluding any
+/// background spike (scanner black / surroundings of the film),
+/// detected as a valley in the density histogram. Returns the value.
 pub fn dark_quantile_excluding_spike(vals: impl ParallelIterator<Item = f32>, black_q: f32) -> f32 {
     const BINS: usize = 256;
-    const DMAX_SCALE: f32 = 6.0; // densité max représentée
+    const DMAX_SCALE: f32 = 6.0; // max density represented
     let vals: Vec<f32> = vals.collect();
     let nn = vals.len() as u64;
     if nn == 0 {
@@ -307,8 +307,8 @@ pub fn dark_quantile_excluding_spike(vals: impl ParallelIterator<Item = f32>, bl
         hist[b] += 1;
     }
 
-    // plafond : au-dela de ~3.4 de densite, on n'est plus dans le film
-    // (fond du scanner / environnement) ; meme clamp que les convertisseurs pro
+    // cap: beyond ~3.4 density, we are no longer in the film
+    // (scanner background / surroundings); same clamp as pro converters
     let cap_bin = ((3.4 / DMAX_SCALE) * (BINS - 1) as f32) as usize;
     let film_total: u64 = hist[..=cap_bin].iter().map(|&x| x as u64).sum();
     if film_total == 0 {
@@ -316,7 +316,7 @@ pub fn dark_quantile_excluding_spike(vals: impl ParallelIterator<Item = f32>, bl
     }
     let target = ((black_q as f64) * film_total as f64).max(1.0);
     let mut cum = 0u64;
-    // du plus dense (bins hauts) vers le clair : le quantile noir
+    // from densest (high bins) toward bright: the black quantile
     for b in (0..=cap_bin).rev() {
         cum += hist[b] as u64;
         if cum as f64 >= target {
@@ -324,7 +324,7 @@ pub fn dark_quantile_excluding_spike(vals: impl ParallelIterator<Item = f32>, bl
             return 10f32.powf(-d);
         }
     }
-    // quantile non atteint sous le cap : bin le plus dense occupé
+    // quantile not reached below the cap: densest occupied bin
     for b in (0..=cap_bin).rev() {
         if hist[b] > 0 {
             let d = (b as f32 + 0.5) * DMAX_SCALE / BINS as f32;
@@ -333,13 +333,13 @@ pub fn dark_quantile_excluding_spike(vals: impl ParallelIterator<Item = f32>, bl
     }
     1.0
 }
-/// Densités d'un scan linéarisé. La film-base est prise dans le masque de
-/// bordure (médiane par canal) quand il est exploitable, sinon quantile clair.
+/// Densities of a linearized scan. The film base is taken from the border mask
+/// (per-channel median) when usable, otherwise from the bright quantile.
 pub fn analyze(img: &Image3, opts: &ConvertOptions) -> FilmAnalysis {
     let n = img.plane_len();
     let border = if opts.detect_border { detect_border_mask(img) } else { None };
 
-    // estimation de secours : quantile clair global (= base film si pas de bordure)
+    // fallback estimate: global bright quantile (= film base if no border)
     let fallback_white = value_quantile(img, opts.white_q);
     let _ = fallback_white;
 
@@ -355,9 +355,9 @@ pub fn analyze(img: &Image3, opts: &ConvertOptions) -> FilmAnalysis {
                     }
                 }
             }
-            // valeur de base : la plus CLAIRE des deux estimates (masque médian vs
-            // quantile global) ; un masque pollué par de la scène claire donne une
-            // base trop dense — l inverse (trop claire) est moins dommageable
+            // base value: the BRIGHTER of the two estimates (median mask vs
+            // global quantile); a mask polluted by bright scene content gives a
+            // base that is too dense; the opposite (too bright) is less harmful
             std::array::from_fn(|c| {
                 let masked_val = hist_quantile(&hist[c], count.max(1), 0.5);
                 masked_val.max(fallback_white[c])
@@ -366,17 +366,17 @@ pub fn analyze(img: &Image3, opts: &ConvertOptions) -> FilmAnalysis {
         None => fallback_white,
     };
     let d_min = std::array::from_fn(|c| density(base_val[c].max(1e-6)));
-    // d_max : quantile sombre des densités, pic de fond noir exclu (scanner /
-    // environnement) ; cap de sécurité à la densité max exploitable du film
-    // point noir : MÊMES pixels pour les trois canaux (les ~0.02 % les plus
-    // sombres en luminance, fond scanner exclu via le plafond de densité).
-    // Ancrer chaque canal sur son propre quantile referait des gains désaxés
-    // (pixels différents, dominante froide, peaux bleues).
+    // d_max: dark quantile of the densities, black background spike excluded (scanner /
+    // surroundings); safety cap at the film's max usable density
+    // black point: SAME pixels for all three channels (the ~0.02% darkest
+    // in luminance, scanner background excluded via the density cap).
+    // Anchoring each channel on its own quantile would produce skewed gains
+    // (different pixels, cold cast, blue skin tones).
     let black_val: [f32; 3] = {
         let y = luminance_map(img);
         let y_dark = dark_quantile_excluding_spike(y.par_iter().copied(), opts.black_q);
-        let y_floor = 10f32.powf(-3.4f32); // même plafond que le quantile : hors fond
-        let y_cut = y_dark * 1.03; // marge du demi-bin de l'histogramme de densité
+        let y_floor = 10f32.powf(-3.4f32); // same cap as the quantile: excludes the background
+        let y_cut = y_dark * 1.03; // half-bin margin of the density histogram
         let (mut sr, mut sg, mut sb) = (Vec::new(), Vec::new(), Vec::new());
         for i in 0..n {
             let yy = y[i];
@@ -405,8 +405,8 @@ pub fn analyze(img: &Image3, opts: &ConvertOptions) -> FilmAnalysis {
     FilmAnalysis { d_min, d_max, base_val, black_val }
 }
 
-/// Balance des blancs par zone pondérée : neutralise la moyenne des canaux
-/// autour d'un ancrage de luminance (quantile 25/50/75% selon la zone).
+/// Weighted-zone white balance: neutralizes the channel means
+/// around a luminance anchor (25/50/75% quantile depending on the zone).
 pub fn zone_wb(img: &mut Image3, anchor_q: f32) {
     let n = img.plane_len();
     if n == 0 {
@@ -439,8 +439,8 @@ pub fn zone_wb(img: &mut Image3, anchor_q: f32) {
     }
 }
 
-/// Balance des blancs point blanc (mode Dynamic) : neutralise les zones les
-/// plus claires (proxy film-base / hautes lumières) après inversion.
+/// White-point white balance (Dynamic mode): neutralizes the brightest
+/// areas (film-base / highlights proxy) after inversion.
 pub fn white_point_wb(img: &mut Image3) {
     let n = img.plane_len();
     if n == 0 {
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn border_mask_on_synthetic_frame() {
-        // cadre clair autour d'une scène sombre : la bordure doit être trouvée
+        // bright frame around a dark scene: the border must be found
         let (w, h) = (64u32, 48u32);
         let mut img = Image3::new(w, h);
         let n = img.plane_len();

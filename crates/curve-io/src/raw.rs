@@ -1,6 +1,6 @@
-//! Décodage des fichiers RAW (RAF Fuji, NEF, CR3, ARW, ORF, DNG, …) via
-//! `rawler` (même moteur que dnglab), avec dématisation bilinéaire
-//! générique (Bayer et X-Trans) et normalisation black/white levels.
+//! Decoding of RAW files (Fuji RAF, NEF, CR3, ARW, ORF, DNG, …) via
+//! `rawler` (same engine as dnglab), with generic bilinear demosaicing
+//! (Bayer and X-Trans) and black/white level normalization.
 
 use std::path::Path;
 use std::time::Instant;
@@ -25,9 +25,9 @@ pub fn is_raw_extension(ext: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Colorimétrie capteur : RGB caméra (matriçage DNG) -> sRGB linéaire
-// (l'équivalent du rendu Lightroom avec le profil caméra — NLP écrit ses
-// courbes dans ce domaine rendu, qui inclut la matrice du boîtier)
+// Sensor colorimetry: camera RGB (DNG matrixing) -> linear sRGB
+// (equivalent to the Lightroom rendering with the camera profile; NLP writes its
+// curves in this rendered domain, which includes the camera body's matrix)
 // ---------------------------------------------------------------------------
 
 type Mat3 = [[f32; 3]; 3];
@@ -39,7 +39,7 @@ const MA_BRADFORD: Mat3 = [
 ];
 const SRGB_WHITE_D65: [f32; 3] = [0.950_455_93, 1.0, 1.089_057_8];
 const D50_WHITE: [f32; 3] = [0.964_2, 1.0, 0.824_9];
-/// XYZ (D65) -> linéaire sRGB
+/// XYZ (D65) -> linear sRGB
 const SRGB_FROM_XYZ65: Mat3 = [
     [3.240_454_2, -1.537_138_5, -0.498_531_4],
     [-0.969_266_0, 1.876_010_8, 0.041_556_0],
@@ -99,9 +99,9 @@ fn mat_inverse(m: &Mat3) -> Option<Mat3> {
     ])
 }
 
-/// Matrice RGB caméra -> sRGB (D65) : pseudo-inverse DNG `cam_to_xyz`
-/// (4 canaux RGBE, D50) restreinte à R,G,B, puis Bradford D50 -> D65 puis
-/// XYZ -> sRGB. wb = coefficients "as shot", normalisés.
+/// Camera RGB -> sRGB (D65) matrix: DNG pseudo-inverse of `cam_to_xyz`
+/// (4 RGBE channels, D50) restricted to R,G,B, then Bradford D50 -> D65, then
+/// XYZ -> sRGB. wb = "as shot" coefficients, normalized.
 fn build_camera_to_srgb(cam_to_xyz: &[[f32; 4]; 3], wb: &[f32; 4]) -> Option<Mat3> {
     let max_wb = wb[0].max(wb[1]).max(wb[2]).max(1e-6);
     let wb_norm = [wb[0] / max_wb, wb[1] / max_wb, wb[2] / max_wb];
@@ -113,7 +113,7 @@ fn build_camera_to_srgb(cam_to_xyz: &[[f32; 4]; 3], wb: &[f32; 4]) -> Option<Mat
         wb_inv[c][c] = 1.0 / wb_norm[c];
     }
 
-    // restreint les 4 canaux aux 3 premiers (R, G, B)
+    // restrict the 4 channels to the first 3 (R, G, B)
     let mut cam_xyz = mat_identity();
     for i in 0..3 {
         for j in 0..3 {
@@ -137,7 +137,7 @@ fn build_camera_to_srgb(cam_to_xyz: &[[f32; 4]; 3], wb: &[f32; 4]) -> Option<Mat
     Some(mat_mul(&SRGB_FROM_XYZ65, &mat_mul(&adapt, &mat_mul(&wb_inv, &cam_xyz))))
 }
 
-/// Applique la matrice caméra->sRGB à un buffer RGB16 entrelacé (en place).
+/// Applies the camera->sRGB matrix to an interleaved RGB16 buffer (in place).
 fn apply_matrix(mut data: Vec<u16>, m: &Mat3) -> Vec<u16> {
     for chunk in data.chunks_exact_mut(3) {
         let v = [chunk[0] as f32 / 65535.0, chunk[1] as f32 / 65535.0, chunk[2] as f32 / 65535.0];
@@ -149,42 +149,42 @@ fn apply_matrix(mut data: Vec<u16>, m: &Mat3) -> Vec<u16> {
     data
 }
 
-/// Charge un RAW : décodage, recadrage de la zone utile, dématisation,
-/// normalisation -> RGB16 entrelacé (valeurs 0..=65535 linéaires).
+/// Loads a RAW: decoding, cropping to the useful area, demosaicing,
+/// normalization -> interleaved RGB16 (linear values 0..=65535).
 ///
-/// Note : le WB encodé dans le fichier n'est pas appliqué — la base film
-/// est neutralisée par l'étape WB du pipeline. Les RAW sont linéaires :
-/// le preset scanner `generic` (gamma 1.0) est le bon point de départ.
+/// Note: the WB encoded in the file is not applied; the film base
+/// is neutralized by the pipeline's WB step. RAW data is linear:
+/// the `generic` scanner preset (gamma 1.0) is the right starting point.
 pub fn load_raw(path: &Path) -> Result<Rgb16, String> {
     let t0 = Instant::now();
-    let mut raw = rawler::decode_file(path).map_err(|e| format!("décodage RAW : {e}"))?;
+    let mut raw = rawler::decode_file(path).map_err(|e| format!("RAW decoding: {e}"))?;
     let t_decode = t0.elapsed();
 
-    // photometric : Cfa(n) porte le motif CFA ; BlackIsZero est N&B non géré
+    // photometric: Cfa(n) carries the CFA pattern; BlackIsZero is unsupported B&W
     let is_cfa = matches!(&raw.photometric, RawPhotometricInterpretation::Cfa(_));
     let cfa = match &raw.photometric {
         RawPhotometricInterpretation::Cfa(cfg) => cfg.cfa.clone(),
         _ => CFA::default(),
     };
     if cfa.is_cygm() {
-        return Err("capteurs CYGM non supportés (Sony cyan/magenta)".into());
+        return Err("CYGM sensors not supported (Sony cyan/magenta)".into());
     }
 
     let t1 = Instant::now();
-    // aplati black/white levels -> données Float en 0..1
+    // flatten black/white levels -> Float data in 0..1
     if matches!(&raw.photometric, RawPhotometricInterpretation::BlackIsZero) {
-        return Err("RAW monochrome (BlackIsZero) non supporté pour l'instant".into());
+        return Err("monochrome RAW (BlackIsZero) not supported yet".into());
     }
-    raw.apply_scaling().map_err(|e| format!("normalisation RAW : {e}"))?;
+    raw.apply_scaling().map_err(|e| format!("RAW normalization: {e}"))?;
     let t_scale = t1.elapsed();
 
     let (full_w, full_h) = (raw.width, raw.height);
     let cpp = raw.cpp;
     if full_w == 0 || full_h == 0 {
-        return Err("dimensions RAW nulles".into());
+        return Err("RAW dimensions are zero".into());
     }
 
-    // zone utile : crop recommandé, sinon active area, sinon pleine image
+    // useful area: recommended crop, else active area, else full image
     let (x0, y0, sw, sh) = match raw.crop_area.or(raw.active_area) {
         Some(r) => {
             let x0 = r.p.x.min(full_w);
@@ -196,20 +196,20 @@ pub fn load_raw(path: &Path) -> Result<Rgb16, String> {
         None => (0, 0, full_w, full_h),
     };
     if sw == 0 || sh == 0 {
-        return Err("zone utile RAW nulle".into());
+        return Err("RAW useful area is empty".into());
     }
 
-    // CFA : plan construit sur les coordonnées absolues (le décalage du crop
-    // est dans les coordonnées, la période reste indexée par x % pw, y % ph)
+    // CFA: plan built on absolute coordinates (the crop offset
+    // is in the coordinates, the period stays indexed by x % pw, y % ph)
     let (pw, ph) = (cfa.width.max(1), cfa.height.max(1));
-    // Le plan est indexé par (x % pw, y % ph) avec x, y ABSOLUS : sa couleur
-    // doit donc être celle de la période absolue, sans décalage de crop. Un
-    // décalage (x0, y0) qui n'est pas multiple de la période (80 et 16 px sur
-    // un X-Trans 6x6) faisait lire chaque pixel avec la mauvaise couleur.
+    // The plan is indexed by (x % pw, y % ph) with ABSOLUTE x, y: its color
+    // must therefore be that of the absolute period, with no crop offset. An
+    // offset (x0, y0) that is not a multiple of the period (80 and 16 px on
+    // a 6x6 X-Trans) made every pixel read with the wrong color.
     let plan = build_interp_plan(pw, ph, |px: i32, py: i32| {
         cfa.color_at(py.rem_euclid(48) as usize, px.rem_euclid(48) as usize)
     });
-    // tout ce qui vient de `raw` est lu avant le move de `raw.data`
+    // everything coming from `raw` is read before `raw.data` is moved
     let cam_xyz = raw.cam_to_xyz_normalized();
     let wb_coeffs = raw.wb_coeffs;
 
@@ -224,7 +224,7 @@ pub fn load_raw(path: &Path) -> Result<Rgb16, String> {
     let mut camera_srgb = false;
 
     if cpp >= 3 {
-        // image déjà entrelacée RGB (Foveon…)
+        // image already interleaved RGB (Foveon…)
         for i in 0..n {
             let x = x0 + i % sw;
             let y = y0 + i / sw;
@@ -234,12 +234,12 @@ pub fn load_raw(path: &Path) -> Result<Rgb16, String> {
             }
         }
     } else if is_cfa && cfa.unique_colors() > 1 {
-        // dématisation Bayer / X-Trans
+        // Bayer / X-Trans demosaicing
         let demosaiced = demosaic_window(&floats, full_w, full_h, x0, y0, sw, sh, (pw, ph), &plan);
         data.copy_from_slice(&demosaiced);
         camera_srgb = true;
     } else {
-        // monochrome / linear raw : réplication du canal unique
+        // monochrome / linear raw: replicate the single channel
         for i in 0..n {
             let x = x0 + i % sw;
             let y = y0 + i / sw;
@@ -251,47 +251,47 @@ pub fn load_raw(path: &Path) -> Result<Rgb16, String> {
         }
     }
 
-    // colorimétrie capteur : RGB caméra -> sRGB linéaire via la matrice du
-    // profil DNG (l'équivalent du matriçage que Lightroom applique à un RAW).
-    // Sans elle, les teintes d'un camera-scan sont distordues (peaux bleues…).
+    // sensor colorimetry: camera RGB -> linear sRGB via the DNG profile
+    // matrix (equivalent to the matrixing Lightroom applies to a RAW).
+    // Without it, the hues of a camera scan are distorted (blue skin tones…).
     if camera_srgb {
         match build_camera_to_srgb(&cam_xyz, &wb_coeffs) {
             Some(m) => {
                 data = apply_matrix(data, &m);
             }
             None => {
-                eprintln!("[curve] matrice colorimétrique du boîtier indisponible/valide : RGB capteur conservé");
+                eprintln!("[curve] camera colorimetric matrix unavailable/invalid: sensor RGB kept");
             }
         }
     }
     let t_build = t2.elapsed();
     let t_build = t2.elapsed();
     eprintln!(
-        "[curve] RAW {}x{} (crop {}x{}) : decode {:.2}s, normalisation {:.2}s, demosaic {:.2}s",
+        "[curve] RAW {}x{} (crop {}x{}) : decode {:.2}s, normalization {:.2}s, demosaic {:.2}s",
         full_w, full_h, sw, sh, t_decode.as_secs_f32(), t_scale.as_secs_f32(), t_build.as_secs_f32()
     );
 
     Ok(Rgb16 { w: sw as u32, h: sh as u32, data })
 }
 
-/// Plan d'interpolation précalculé par période CFA : pour chaque canal et
-/// chaque position dans la période, "valeur directe" ou moyenne d'offsets.
+/// Interpolation plan precomputed per CFA period: for each channel and
+/// each position in the period, "direct value" or an average of offsets.
 #[derive(Debug, Clone, Copy)]
 pub enum Interp {
-    /// le site porte ce canal : valeur directe
+    /// the site carries this channel: direct value
     Same,
-    /// moyenne pondérée (1/d²) des échantillons du canal les plus proches
+    /// weighted average (1/d²) of the nearest samples of the channel
     Avg { dx: [i32; 16], dy: [i32; 16], w: [f32; 16], n: usize },
 }
 
-/// Construit le plan pour une période `pw x ph`, `color(x, y) -> canal`.
+/// Builds the plan for a `pw x ph` period, `color(x, y) -> channel`.
 ///
-/// Pour chaque canal manquant, on cherche les sites du canal dans un rayon de
-/// 3 px et on garde ceux dont la distance est proche du plus proche. Sur
-/// Bayer ce sont les 2 ou 4 voisins immédiats ; sur X-Trans, où le rouge et
-/// le bleu sont absents de nombreux voisinages 3x3, la recherche s'élargit.
-/// (Se rabattre sur la valeur du site lui-même mélangeait les canaux et créait
-/// un motif rouge/vert très visible après inversion.)
+/// For each missing channel, we look for the channel's sites within a radius of
+/// 3 px and keep those whose distance is close to the nearest one. On
+/// Bayer these are the 2 or 4 immediate neighbors; on X-Trans, where red and
+/// blue are absent from many 3x3 neighborhoods, the search widens.
+/// (Falling back to the site's own value mixed channels and created
+/// a very visible red/green pattern after inversion.)
 pub fn build_interp_plan(pw: usize, ph: usize, color: impl Fn(i32, i32) -> usize + Copy) -> Vec<Interp> {
     let mut plan = vec![Interp::Same; 3 * pw * ph];
     for py in 0..ph {
@@ -299,7 +299,7 @@ pub fn build_interp_plan(pw: usize, ph: usize, color: impl Fn(i32, i32) -> usize
             let s = color(px as i32, py as i32);
             for c in 0..3 {
                 if s == c {
-                    continue; // déjà Same
+                    continue; // already Same
                 }
                 let mut found: Vec<(i32, i32, f32)> = Vec::new();
                 for oy in -3i32..=3 {
@@ -325,7 +325,7 @@ pub fn build_interp_plan(pw: usize, ph: usize, color: impl Fn(i32, i32) -> usize
                 plan[(py * pw + px) * 3 + c] = if n > 0 {
                     Interp::Avg { dx, dy, w, n }
                 } else {
-                    Interp::Avg { dx: [0; 16], dy: [0; 16], w: [1.0; 16], n: 1 } // CFA sans ce canal
+                    Interp::Avg { dx: [0; 16], dy: [0; 16], w: [1.0; 16], n: 1 } // CFA without this channel
                 };
             }
         }
@@ -333,9 +333,9 @@ pub fn build_interp_plan(pw: usize, ph: usize, color: impl Fn(i32, i32) -> usize
     plan
 }
 
-/// Dématisation bilinéaire générique sur une fenêtre du mosaic CFA,
-/// parallélisée par lignes (rayon), sortie directe en u16 (0..=65535).
-/// Le plan a une période `pw x ph` indexée en coordonnées absolues (x % pw, y % ph).
+/// Generic bilinear demosaicing on a window of the CFA mosaic,
+/// parallelized by rows (rayon), direct u16 output (0..=65535).
+/// The plan has a `pw x ph` period indexed in absolute coordinates (x % pw, y % ph).
 pub fn demosaic_window(
     data: &[f32],
     width: usize,
@@ -386,8 +386,8 @@ pub fn demosaic_window(
 mod tests {
     use super::*;
 
-    /// Round-trip simple : construit une scène RGB, extrait le mosaic RGGB,
-    /// démématise et compare (tolérance bilinéaire sur gradients doux).
+    /// Simple round trip: builds an RGB scene, extracts the RGGB mosaic,
+    /// demosaics and compares (bilinear tolerance on smooth gradients).
     #[test]
     fn demosaic_bayer_rggb_roundtrip() {
         let (w, h) = (16usize, 16usize);
@@ -416,7 +416,7 @@ mod tests {
                 max_err = max_err.max(d);
             }
         }
-        assert!(max_err < 0.02, "erreur demosaic max = {max_err}");
+        assert!(max_err < 0.02, "max demosaic error = {max_err}");
     }
 
     #[test]
@@ -427,20 +427,20 @@ mod tests {
         assert!(!is_raw_extension("jpeg"));
     }
 
-    /// Le neutre caméra mappé sur le blanc D50 traverse WB + Bradford
-    /// D50->D65 + XYZ->sRGB et ressort blanc sRGB.
+    /// The camera neutral mapped to D50 white goes through WB + Bradford
+    /// D50->D65 + XYZ->sRGB and comes out as sRGB white.
     #[test]
     fn camera_matrix_maps_d50_white_to_srgb_white() {
-        // cam_to_xyz (4 canaux RGBE) dont le neutre caméra (1,1,1) -> D50
+        // cam_to_xyz (4 RGBE channels) whose camera neutral (1,1,1) -> D50
         let xyz_to_cam_rows: [[f32; 4]; 3] = [
             [D50_WHITE[0], 0.0, 0.0, 0.0],
             [0.0, D50_WHITE[1], 0.0, 0.0],
             [0.0, 0.0, D50_WHITE[2], 0.0],
         ];
-        let m = build_camera_to_srgb(&xyz_to_cam_rows, &[1.0, 1.0, 1.0, 1.0]).expect("matrice construite");
+        let m = build_camera_to_srgb(&xyz_to_cam_rows, &[1.0, 1.0, 1.0, 1.0]).expect("matrix built");
         let w = mat_apply(&m, [1.0, 1.0, 1.0]);
         for c in 0..3 {
-            assert!((w[c] - 1.0).abs() < 0.02, "canal {c} : {}", w[c]);
+            assert!((w[c] - 1.0).abs() < 0.02, "channel {c}: {}", w[c]);
         }
     }
 }

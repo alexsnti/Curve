@@ -1,14 +1,14 @@
-//! Détection automatique du cadre utile d'un scan (recadrage à l'import).
+//! Automatic detection of a scan's useful frame (crop on import).
 //!
-//! Principe : sur une miniature, on sépare la pellicule (tout ce qui n'est pas
-//! le noir du porte-film) puis on cherche la plus longue bande de colonnes
-//! puis de lignes où la pellicule est présente. Le résultat est rogné d'une
-//! marge de sécurité pour exclure les bords flous et la base film.
-//! Si le résultat n'est pas plausible, on renvoie `None` : on ne recadre pas.
+//! Principle: on a thumbnail, we separate the film (everything that is not
+//! the film holder's black), then look for the longest band of columns
+//! and then of rows where film is present. The result is trimmed by a
+//! safety margin to exclude blurry edges and the film base.
+//! If the result is not plausible, we return `None`: no crop is applied.
 
 use crate::{CropNorm, Rgb16};
 
-/// Plus longue suite de valeurs « vraies » dans `on` (indices début, fin exclu).
+/// Longest run of "true" values in `on` (start index, end exclusive).
 fn longest_run(on: &[bool]) -> Option<(usize, usize)> {
     let (mut best, mut cur_start) = (None::<(usize, usize)>, None::<usize>);
     for (i, &v) in on.iter().enumerate() {
@@ -31,7 +31,7 @@ fn longest_run(on: &[bool]) -> Option<(usize, usize)> {
     best
 }
 
-/// Détecte le cadre utile. `None` si aucun cadre plausible n'est trouvé.
+/// Detects the useful frame. `None` if no plausible frame is found.
 pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
     let th = crate::thumbnail_rgb16(img, 480);
     let (w, h) = (th.w as usize, th.h as usize);
@@ -44,7 +44,7 @@ pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
         .map(|c| (c[0] as f32 + c[1] as f32 + c[2] as f32) / (3.0 * 65535.0))
         .collect();
 
-    // seuil du porte-film : le noir de la monture est très en dessous de la pellicule
+    // film-holder threshold: the holder's black is far below the film
     let mut sorted = lum.clone();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let p05 = sorted[sorted.len() / 20];
@@ -52,7 +52,7 @@ pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
     let t_dark = (p05 * 1.2).clamp(0.002, p50 * 0.3);
     let film: Vec<bool> = lum.iter().map(|&v| v > t_dark).collect();
 
-    // bande de colonnes puis de lignes, affinées une fois
+    // band of columns then rows, refined once
     let (mut x0, mut x1, mut y0, mut y1) = (0usize, w, 0usize, h);
     for _ in 0..2 {
         let cols: Vec<bool> = (0..w)
@@ -75,7 +75,7 @@ pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
         y1 = b;
     }
 
-    // rognage des bandes de base : bord clair et uni, plus clair que le centre
+    // trimming of base bands: light, uniform edge, lighter than the center
     let lum_at = |x: usize, y: usize| lum[y * w + x];
     let trim = |vals_mean: &[f32], vals_std: &[f32]| -> (usize, usize) {
         let mut sm = vals_mean.to_vec();
@@ -85,7 +85,7 @@ pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
         let (med_m, med_s) = (sm[sm.len() / 2], ss[ss.len() / 2]);
         let is_base = |m: f32, s: f32| m > med_m * 1.12 && s < med_s * 1.0;
         let n = vals_mean.len();
-        let cap = n / 4; // on ne rogne jamais plus du quart d'un côté
+        let cap = n / 4; // never trim more than a quarter of a side
         let (mut a, mut b) = (0usize, n);
         while a < cap && a + 4 < b && is_base(vals_mean[a], vals_std[a]) {
             a += 1;
@@ -118,7 +118,7 @@ pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
         y1 = y0 + (b - a).max(1);
     }
 
-    // plausibilité : assez grand, pas une bande étroite
+    // plausibility: large enough, not a narrow band
     let (rw, rh) = ((x1 - x0) as f32, (y1 - y0) as f32);
     let area = (rw * rh) / (w * h) as f32;
     let ratio = rw / rh.max(1.0);
@@ -126,7 +126,7 @@ pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
         return None;
     }
 
-    // marge de sécurité : 4 % de chaque côté du cadre détecté
+    // safety margin: 4% on each side of the detected frame
     let (mx, my) = (rw * 0.04, rh * 0.04);
     Some(CropNorm {
         x0: (x0 as f32 + mx) / w as f32,

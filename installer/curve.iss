@@ -1,6 +1,6 @@
-; Installateur Windows de Curve (Inno Setup 6).
-; Compilation : ISCC /DAppVersion=0.1.0 installer\curve.iss   ->   dist\Curve-Setup-0.1.0.exe
-; Prérequis : cargo build --release -p curve-gui -p curve-cli
+; Windows installer for Curve (Inno Setup 6).
+; Build: ISCC /DAppVersion=0.1.0 installer\curve.iss   ->   dist\Curve-Setup-0.1.0.exe
+; Prerequisite: cargo build --release -p curve-gui -p curve-cli
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -23,7 +23,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; installation pour l'utilisateur courant par défaut : pas besoin des droits administrateur
+; install for the current user by default: no administrator rights needed
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 DisableProgramGroupPage=yes
@@ -37,7 +37,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; curve.exe sert à décoder les fichiers RAW dans un processus isolé : il doit rester à côté de l'interface
+; curve.exe decodes RAW files in an isolated process: it must stay next to the GUI executable
 Source: "..\target\release\curve-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\curve.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion

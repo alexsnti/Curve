@@ -1,4 +1,4 @@
-//! Pipeline d'étapes et conversions négatif -> positif.
+//! Stage pipeline and negative -> positive conversions.
 
 use crate::image::Image3;
 use crate::stages::{
@@ -9,7 +9,7 @@ use rayon::prelude::*;
 
 pub trait Stage {
     fn name(&self) -> &'static str;
-    /// Modifie l'image en place. Entrée et sortie sont en f32 linéaire, 3 plans.
+    /// Modifies the image in place. Input and output are linear f32, 3 planes.
     fn run(&self, img: &mut Image3);
 }
 
@@ -41,10 +41,10 @@ impl Pipeline {
 }
 
 // ---------------------------------------------------------------------------
-// Étapes
+// Stages
 // ---------------------------------------------------------------------------
 
-/// Décodage du gamma du scanner : V_lin = V_enc ^ gamma_in.
+/// Scanner gamma decoding: V_lin = V_enc ^ gamma_in.
 pub struct Linearize {
     pub gamma_in: f32,
 }
@@ -67,7 +67,7 @@ impl Stage for Linearize {
     }
 }
 
-/// Saturation avant analyse/inversion : meilleur contraste canaux.
+/// Saturation before analysis/inversion: better channel contrast.
 pub struct PreSaturation {
     pub amount: f32,
 }
@@ -96,7 +96,7 @@ impl Stage for PreSaturation {
     }
 }
 
-/// Conversion centrale : bordure + densités + inversion + WB.
+/// Core conversion: border + densities + inversion + WB.
 pub struct ConvertNegative {
     pub opts: ConvertOptions,
 }
@@ -115,26 +115,26 @@ impl Stage for ConvertNegative {
     }
 }
 
-// négatif couleur -----------------------------------------------------------
+// color negative -----------------------------------------------------------
 
-/// Plage de log-exposition (log10) de la scène enregistrée sur le film :
-/// plage de densité du canal vert divisée par le gamma du film.
+/// Log-exposure range (log10) of the scene recorded on the film:
+/// density range of the green channel divided by the film gamma.
 pub fn scene_log_range(d_min: f32, d_max: f32, film_gamma: f32) -> f32 {
     ((d_max - d_min).max(0.05) / film_gamma.max(0.1)).clamp(1.0, 3.6)
 }
 
-/// Densité normalisée x (0 = base, 1 = plus dense) -> lumière linéaire de la
-/// scène : 10^(R·(x-1)), recalée pour que la base film donne un noir exact.
+/// Normalized density x (0 = base, 1 = densest) -> linear scene light:
+/// 10^(R·(x-1)), rescaled so that the film base gives an exact black.
 #[inline]
 pub fn density_to_scene(x: f32, log_range: f32) -> f32 {
     let floor = 10f32.powf(-log_range);
     ((10f32.powf(log_range * (x - 1.0)) - floor) / (1.0 - floor)).clamp(0.0, 1.0)
 }
 
-/// Entrée : log-expositions normalisées x par canal. Écarte chaque canal de
-/// la moyenne des trois (séparation des couleurs dans le domaine densité, qui
-/// annule la diaphonie des colorants ; un gris, x égaux, est inchangé), puis
-/// convertit en lumière linéaire de la scène.
+/// Input: normalized log-exposures x per channel. Pushes each channel away from
+/// the mean of the three (color separation in the density domain, which
+/// cancels the dye crosstalk; a gray, equal x, is unchanged), then
+/// converts to linear scene light.
 fn separate_and_expose(img: &mut Image3, separation: f32, log_range: f32) {
     let n = img.plane_len();
     let (rp, rest) = img.data.split_at_mut(n);
@@ -156,10 +156,10 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions) {
     let n = img.plane_len();
     let log_range = scene_log_range(a.d_min[1], a.d_max[1], opts.film_gamma);
 
-    // rapport de diagnostic : ce que l'analyseur a réellement vu
+    // diagnostic report: what the analyzer actually saw
     if let Ok(mut rep) = LAST_ANALYSIS.lock() {
         *rep = format!(
-            "bordure={} inversion={:?} dmin=[{:.2} {:.2} {:.2}] dmax=[{:.2} {:.2} {:.2}] plage={:.1} IL",
+            "border={} inversion={:?} dmin=[{:.2} {:.2} {:.2}] dmax=[{:.2} {:.2} {:.2}] range={:.1} EV",
             a.base_val[0] > 0.0,
             opts.inversion,
             a.d_min[0], a.d_min[1], a.d_min[2],
@@ -168,7 +168,7 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions) {
         );
     }
 
-    // inversion par canal (parallèle)
+    // per-channel inversion (parallel)
     let ([dr0, dg0, db0], [dr1, dg1, db1]) = (a.d_min, a.d_max);
     let ([br0, bg0, bb0], [bk0, bk1, bk2]) = (a.base_val, a.black_val);
     img.data
@@ -187,12 +187,12 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions) {
             };
             match opts.inversion {
                 InversionMode::Density => {
-                    // x = log-exposition normalisée du canal (0 = base film = noir
-                    // de la scène, 1 = zone la plus dense = blanc de la scène).
-                    // Normaliser chaque canal sur sa propre plage de densité
-                    // corrige les gammas différents des couches. Le film étant
-                    // linéaire en log(exposition), la lumière de la scène est
-                    // l'exponentielle de x (passe suivante, après séparation).
+                    // x = normalized log-exposure of the channel (0 = film base = scene
+                    // black, 1 = densest area = scene white).
+                    // Normalizing each channel on its own density range
+                    // corrects the different gammas of the layers. Since film is
+                    // linear in log(exposure), the scene light is
+                    // the exponential of x (next pass, after separation).
                     let inv = 1.0 / (dmax - dmin);
                     for v in plane.iter_mut() {
                         let d = -v.clamp(1e-6, 1.0).log10();
@@ -200,9 +200,9 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions) {
                     }
                 }
                 InversionMode::Linear => {
-                    // approche NLP / courbes LR : l'inversion est linéaire dans
-                    // le domaine ENCODÉ (γ 2.2 — domaine des courbes de tonalité
-                    // de Lightroom), base film -> encoded 1.0, noir -> 0.0
+                    // NLP / LR curves approach: the inversion is linear in
+                    // the ENCODED domain (γ 2.2, the domain of Lightroom's tone
+                    // curves), film base -> encoded 1.0, black -> 0.0
                     let base_u = base_v.powf(1.0 / 2.2);
                     let black_u = black_v.powf(1.0 / 2.2);
                     let inv_span = 1.0 / (base_u - black_u).max(1e-4);
@@ -228,14 +228,14 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions) {
     }
 }
 
-// négatif N&B ---------------------------------------------------------------
+// B&W negative ---------------------------------------------------------------
 
 fn bw_convert(img: &mut Image3, opts: &ConvertOptions) {
     let n = img.plane_len();
     let y = crate::stages::luminance_map(img);
 
     let base = slice_quantile(y.par_iter().copied(), n, opts.white_q);
-    // densité max sur le côté sombre, pic de fond exclu
+    // max density on the dark side, background spike excluded
     let dense = dark_quantile_excluding_spike(y.par_iter().copied(), opts.black_q);
     let d_min = crate::stages::density(base.max(1e-6));
     let mut d_max = crate::stages::density(dense.max(1e-6)).min(4.0);
@@ -258,7 +258,7 @@ fn bw_convert(img: &mut Image3, opts: &ConvertOptions) {
     }
 }
 
-// diapositive ---------------------------------------------------------------
+// slide ---------------------------------------------------------------
 
 fn slide_convert(img: &mut Image3, opts: &ConvertOptions) {
     let lo_q = (1.0 - opts.white_q).clamp(0.0, 0.1);
@@ -274,15 +274,15 @@ fn slide_convert(img: &mut Image3, opts: &ConvertOptions) {
 }
 
 // ---------------------------------------------------------------------------
-// Courbes : splines monotones + profils film + profils tonals
+// Curves: monotone splines + film profiles + tone profiles
 // ---------------------------------------------------------------------------
 
 const LUT_SIZE: usize = 4096;
-/// Accès GUI : taille des LUT de composition.
+/// GUI access: size of the composition LUTs.
 pub const LUT_LEN: usize = LUT_SIZE;
 
-/// Spline cubique monotone (Fritsch-Carlson) sur des points (x,y) triés
-/// par x, évaluée en LUT uniforme de `n` entrées.
+/// Monotone cubic spline (Fritsch-Carlson) over (x,y) points sorted
+/// by x, evaluated into a uniform LUT of `n` entries.
 pub fn monotone_lut(points: &[(f32, f32)], n: usize) -> Vec<f32> {
     let m = points.len();
     if m == 0 {
@@ -294,8 +294,8 @@ pub fn monotone_lut(points: &[(f32, f32)], n: usize) -> Vec<f32> {
         dx[i] = points[i + 1].0 - points[i].0;
         slope[i] = (points[i + 1].1 - points[i].1) / dx[i].max(1e-9);
     }
-    // tangentes (Fritsch-Carlson) : moyenne harmonique des pentes si même
-    // signe (préserve la monotonie), sinon 0
+    // tangents (Fritsch-Carlson): harmonic mean of the slopes if same
+    // sign (preserves monotonicity), otherwise 0
     let mut tan = vec![0f32; m];
     if m == 1 {
         tan[0] = 0.0;
@@ -305,7 +305,7 @@ pub fn monotone_lut(points: &[(f32, f32)], n: usize) -> Vec<f32> {
         for i in 1..m - 1 {
             let (a, b) = (slope[i - 1], slope[i]);
             if a * b > 0.0 {
-                tan[i] = 2.0 / (a + b) * a * b; // moyenne harmonique
+                tan[i] = 2.0 / (a + b) * a * b; // harmonic mean
             }
         }
     }
@@ -331,26 +331,26 @@ pub fn monotone_lut(points: &[(f32, f32)], n: usize) -> Vec<f32> {
     lut
 }
 
-/// Profil de rendu film : courbes par canal appliquées après inversion.
+/// Film rendering profile: per-channel curves applied after inversion.
 pub struct FilmProfile {
     pub id: &'static str,
     pub display: &'static str,
-    /// Points (entrée inversée, sortie) par canal.
+    /// Points (inverted input, output) per channel.
     pub points: [[(f32, f32); 4]; 3],
 }
 
 pub const FILM_PROFILES: [FilmProfile; 3] = [
     FilmProfile {
         id: "generic",
-        display: "Générique couleur",
+        display: "Generic color",
         points: [
             [(0.0, 0.02), (0.3, 0.30), (0.65, 0.68), (1.0, 0.98)],
             [(0.0, 0.02), (0.3, 0.30), (0.65, 0.68), (1.0, 0.98)],
             [(0.0, 0.02), (0.3, 0.30), (0.65, 0.68), (1.0, 0.98)],
         ],
     },
-    // rendu "type Portra" (approximation maison, à calibrer) : ombres chaudes,
-    // highlights doux, roll-off souple
+    // "Portra-like" rendering (in-house approximation, to be calibrated): warm shadows,
+    // soft highlights, gentle roll-off
     FilmProfile {
         id: "portra-400",
         display: "Portra 400 (approx.)",
@@ -362,7 +362,7 @@ pub const FILM_PROFILES: [FilmProfile; 3] = [
     },
     FilmProfile {
         id: "bw-fine",
-        display: "N&B fin",
+        display: "Fine B&W",
         points: [
             [(0.0, 0.03), (0.3, 0.30), (0.65, 0.66), (1.0, 0.97)],
             [(0.0, 0.03), (0.3, 0.30), (0.65, 0.66), (1.0, 0.97)],
@@ -375,7 +375,7 @@ pub fn film_profile(id: &str) -> Option<&'static FilmProfile> {
     FILM_PROFILES.iter().find(|p| p.id == id)
 }
 
-/// Points de courbe tonale (appliquée après le profil film, en composition LUT).
+/// Tone curve points (applied after the film profile, in LUT composition).
 pub fn tone_points(tone: crate::stages::TonePreset) -> Option<&'static [(f32, f32)]> {
     match tone {
         crate::stages::TonePreset::Linear => None,
@@ -389,9 +389,9 @@ pub fn tone_points(tone: crate::stages::TonePreset) -> Option<&'static [(f32, f3
             Some(&[(0.0, 0.0), (0.3, 0.26), (0.7, 0.78), (1.0, 1.0)][..])
         }
         crate::stages::TonePreset::Print => {
-            // courbe de tirage : X (inversé linéaire) calé sur les diaph sous
-            // le blanc (1 diaph ≈ X 0.143 sur une plage de 7 diaph) ; 1 diaph
-            // sous le blanc sort à 0.85, 2 à 0.72, 3 à 0.58, etc.
+            // print curve: X (linear inverted) aligned on stops below
+            // white (1 stop ≈ X 0.143 over a 7-stop range); 1 stop
+            // below white comes out at 0.85, 2 at 0.72, 3 at 0.58, etc.
             Some(&[
                 (0.0, 0.0),
                 (0.29, 0.22),
@@ -405,7 +405,7 @@ pub fn tone_points(tone: crate::stages::TonePreset) -> Option<&'static [(f32, f3
     }
 }
 
-/// LUT de composition : profil film puis courbe tonale, par canal.
+/// Composition LUT: film profile then tone curve, per channel.
 pub fn compose_luts(profile: Option<&FilmProfile>, tone: crate::stages::TonePreset) -> [Vec<f32>; 3] {
     let mut out: [Vec<f32>; 3] = Default::default();
     for c in 0..3 {
@@ -424,9 +424,9 @@ pub fn compose_luts(profile: Option<&FilmProfile>, tone: crate::stages::TonePres
     out
 }
 
-/// Application des LUT film/tonalité (par canal, parallèle). Les courbes sont
-/// définies dans le domaine ENCODÉ (gamma 2.2, comme les courbes Lightroom) :
-/// appliquées en linéaire, un point (0, 0.02) relèverait le noir à 0.17 encodé.
+/// Application of the film/tone LUTs (per channel, parallel). The curves are
+/// defined in the ENCODED domain (gamma 2.2, like Lightroom curves):
+/// applied in linear, a (0, 0.02) point would lift black to 0.17 encoded.
 pub struct ToneCurveApply {
     pub luts: [Vec<f32>; 3],
 }
@@ -450,10 +450,10 @@ impl Stage for ToneCurveApply {
     }
 }
 
-/// Auto-tonalite (equivalent de autoToneGamma du CurveEngine NLP) : gamma
-/// borne [0.8, 1.1] place pour amener la moyenne de l image a ~0.5 dans le
-/// domaine encode de sortie. Applique en lineaire ; EncodeOutput ferme la
-/// boucle : sortie = (v^g)^(1/2.2).
+/// Auto-tone (equivalent of the NLP CurveEngine's autoToneGamma): gamma
+/// bounded to [0.8, 1.1], set to bring the image mean to ~0.5 in the
+/// encoded output domain. Applied in linear; EncodeOutput closes the
+/// loop: output = (v^g)^(1/2.2).
 pub struct AutoTone;
 
 impl Stage for AutoTone {
@@ -486,7 +486,7 @@ impl Stage for AutoTone {
         });
     }
 }
-/// Encodage de sortie gamma 2.2 (cohérent avec le profil ICC embarqué).
+/// Gamma 2.2 output encoding (consistent with the embedded ICC profile).
 pub struct EncodeOutput;
 
 impl Stage for EncodeOutput {
@@ -510,8 +510,8 @@ mod tests {
     use crate::image::Image3;
     use crate::stages::WBMode;
 
-    /// Négatif physique : D_c = d_min_c + gamma_c·log10(H/H_min). Une scène
-    /// claire donne un film DENSE (scan sombre). Gammas de couches différents.
+    /// Physical negative: D_c = d_min_c + gamma_c·log10(H/H_min). A bright
+    /// scene gives a DENSE film (dark scan). Different layer gammas.
     fn physical_negative(w: usize, h: usize, base_rows: usize, s_lo: f32) -> Image3 {
         let d_min = [0.25f32, 0.65, 0.90];
         let gamma = [0.70f32, 0.60, 0.50];
@@ -519,7 +519,7 @@ mod tests {
         let n = w * h;
         for y in 0..h {
             for x in 0..w {
-                // lignes du haut : film non exposé (bord de pellicule)
+                // top rows: unexposed film (film edge)
                 let log_h = if y < base_rows {
                     0.0
                 } else {
@@ -537,7 +537,7 @@ mod tests {
     #[test]
     fn roundtrip_physical_negative() {
         let (w, h, base_rows) = (32usize, 32usize, 2usize);
-        let s_lo = 1.0 / 128.0; // 7 IL de scène
+        let s_lo = 1.0 / 128.0; // 7 EV of scene
         let mut img = physical_negative(w, h, base_rows, s_lo);
         let opts = ConvertOptions { detect_border: false, auto_tone: false, ..Default::default() };
         Pipeline::new().push(Box::new(ConvertNegative { opts })).execute(&mut img);
@@ -557,11 +557,11 @@ mod tests {
             }
         }
         err /= count as f64;
-        assert!(err < 0.01, "erreur moyenne de roundtrip trop grande : {err}");
+        assert!(err < 0.01, "mean roundtrip error too large: {err}");
     }
 
-    /// Une scène plus claire doit sortir plus claire, et un gris rester gris
-    /// malgré des gammas de couches différents.
+    /// A brighter scene must come out brighter, and a gray must stay gray
+    /// despite different layer gammas.
     #[test]
     fn inversion_is_increasing_and_neutral() {
         let (w, h, base_rows) = (64usize, 8usize, 1usize);
@@ -572,9 +572,9 @@ mod tests {
         let y = 4;
         for x in 1..w {
             let i = y * w + x;
-            assert!(img.data[n + i] >= img.data[n + i - 1], "non croissant en x={x}");
+            assert!(img.data[n + i] >= img.data[n + i - 1], "not increasing at x={x}");
             let (r, g, b) = (img.data[i], img.data[n + i], img.data[2 * n + i]);
-            assert!((r - g).abs() < 0.01 && (b - g).abs() < 0.01, "dominante en x={x} : {r} {g} {b}");
+            assert!((r - g).abs() < 0.01 && (b - g).abs() < 0.01, "color cast at x={x}: {r} {g} {b}");
         }
     }
 
@@ -588,8 +588,8 @@ mod tests {
         };
         let flat = run(1.0, [0.8, 0.5, 0.4]);
         let sep = run(1.4, [0.8, 0.5, 0.4]);
-        assert!(sep[0] > flat[0] && sep[2] < flat[2], "pas plus saturé : {flat:?} -> {sep:?}");
-        assert_eq!(run(1.0, [0.5; 3]), run(1.4, [0.5; 3]), "un gris doit rester inchangé");
+        assert!(sep[0] > flat[0] && sep[2] < flat[2], "not more saturated: {flat:?} -> {sep:?}");
+        assert_eq!(run(1.0, [0.5; 3]), run(1.4, [0.5; 3]), "a gray must stay unchanged");
     }
 
     #[test]
@@ -604,8 +604,8 @@ mod tests {
         };
         Pipeline::new().push(Box::new(ConvertNegative { opts })).execute(&mut img);
         let y = 4;
-        assert!(img.data[y * w + w - 1] > 0.8, "le plus dense doit sortir blanc");
-        assert!(img.data[y * w + 1] < 0.05, "le moins dense doit sortir noir");
+        assert!(img.data[y * w + w - 1] > 0.8, "the densest must come out white");
+        assert!(img.data[y * w + 1] < 0.05, "the least dense must come out black");
     }
 
     #[test]
@@ -613,7 +613,7 @@ mod tests {
         let pts = [(0.0, 0.03), (0.3, 0.30), (0.65, 0.66), (1.0, 0.97)];
         let lut = monotone_lut(&pts, LUT_SIZE);
         for k in 1..LUT_SIZE {
-            assert!(lut[k] >= lut[k - 1] - 1e-6, "non monotone à {k}");
+            assert!(lut[k] >= lut[k - 1] - 1e-6, "not monotone at {k}");
         }
         assert!((lut[0] - 0.03).abs() < 0.02);
         assert!((lut[LUT_SIZE - 1] - 0.97).abs() < 0.03);
@@ -621,16 +621,16 @@ mod tests {
 
     #[test]
     fn compose_luts_shapes_output() {
-        // profil générique éclaircit légèrement le noir (0 -> 0.02)
+        // generic profile slightly lightens black (0 -> 0.02)
         let luts = compose_luts(Some(film_profile("generic").unwrap()), crate::stages::TonePreset::Soft);
         assert!(luts[0][0] > 0.02);
         assert!(luts[2][LUT_SIZE - 1] < 1.0);
     }
 
-    /// AutoTone : la moyenne encodée doit revenir à ~0.5 (comportement NLP).
+    /// AutoTone: the encoded mean must return to ~0.5 (NLP behavior).
     #[test]
     fn auto_tone_centers_midtones() {
-        // image plate sombre : 0.15 linéaire -> moyenne encodée 0.48
+        // flat dark image: 0.15 linear -> encoded mean 0.48
         let mut img = Image3::new(16, 16);
         img.data.iter_mut().for_each(|v| *v = 0.15);
         Pipeline::new()
@@ -638,6 +638,6 @@ mod tests {
             .push(Box::new(EncodeOutput))
             .execute(&mut img);
         let mean: f64 = img.data.iter().sum::<f32>() as f64 / img.data.len() as f64;
-        assert!((mean - 0.5).abs() < 0.03, "moyenne encodée = {mean}");
+        assert!((mean - 0.5).abs() < 0.03, "encoded mean = {mean}");
     }
 }

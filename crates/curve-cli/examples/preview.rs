@@ -1,5 +1,5 @@
-//! Aperçu rapide : charge un scan, miniature 1000 px, écrit négatif + positif (JPEG) en côte à côte.
-//! Usage : preview <scan> <sortie.jpg> [color_separation] [film_gamma] [x0,y0,x1,y1] [rot]
+//! Quick preview: loads a scan, 1000 px thumbnail, writes negative + positive (JPEG) side by side.
+//! Usage: preview <scan> <output.jpg> [color_separation] [film_gamma] [x0,y0,x1,y1] [rot]
 use curve_core::*;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -34,7 +34,7 @@ fn main() {
     let (w, h) = (th.w as usize, th.h as usize);
     let mut side = vec![0u16; 3 * w * h * 2];
     for y in 0..h { for x in 0..w { for c in 0..3 {
-        // négatif affiché en gamma 2.2 pour être lisible
+        // negative displayed with gamma 2.2 to be readable
         let n = (th.data[3*(y*w+x)+c] as f32 / 65535.0).powf(1.0/2.2);
         side[3*(y*2*w+x)+c] = (n*65535.0) as u16;
         side[3*(y*2*w+w+x)+c] = pos[3*(y*w+x)+c];

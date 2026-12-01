@@ -1,22 +1,22 @@
-//! Retouche du positif : réglages de type Lightroom et import de presets.
+//! Positive retouching: Lightroom-style adjustments and preset import.
 //!
-//! Ordre d'application :
-//! 1. passe spatiale (clarté, texture, netteté, réduction du bruit, grain,
-//!    vignettage) : elle a besoin du voisinage des pixels ;
-//! 2. passe par pixel : exposition et balance, tons, zones de tons, contraste,
-//!    courbes, dehaze, saturation, virage partiel, étalonnage des couleurs,
+//! Order of application:
+//! 1. spatial pass (clarity, texture, sharpness, noise reduction, grain,
+//!    vignette): it needs the pixel neighborhood;
+//! 2. per-pixel pass: exposure and balance, tones, tone zones, contrast,
+//!    curves, dehaze, saturation, split toning, color grading,
 //!    HSL, calibration.
 //!
-//! Les réglages s'appliquent au positif ENCODÉ (gamma 2.2). Ce sont des
-//! approximations des curseurs Lightroom : les algorithmes d'Adobe sont
-//! propriétaires, le rendu est proche, pas identique.
+//! The adjustments apply to the ENCODED positive (gamma 2.2). They are
+//! approximations of the Lightroom sliders: Adobe's algorithms are
+//! proprietary, the look is close, not identical.
 
 use crate::image::Image3;
 use crate::pipeline::{monotone_lut, Stage};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
-pub const HSL_BANDS: [&str; 8] = ["Rouge", "Orange", "Jaune", "Vert", "Aqua", "Bleu", "Violet", "Magenta"];
+pub const HSL_BANDS: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"];
 const BAND_HUE: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 320.0];
 const LUT_N: usize = 1024;
 
@@ -24,11 +24,11 @@ pub fn identity_curve() -> Vec<(f32, f32)> {
     vec![(0.0, 0.0), (1.0, 1.0)]
 }
 
-/// Réglages de retouche. Curseurs en -100..100 sauf indication contraire.
+/// Retouch settings. Sliders are -100..100 unless stated otherwise.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Retouch {
-    // lumière et couleur
-    pub exposure: f32, // IL
+    // light and color
+    pub exposure: f32, // EV
     pub contrast: f32,
     pub highlights: f32,
     pub shadows: f32,
@@ -39,35 +39,35 @@ pub struct Retouch {
     pub vibrance: f32,
     pub saturation: f32,
     pub dehaze: f32,
-    // détail
+    // detail
     pub clarity: f32,
     pub texture: f32,
     pub sharpness: f32,    // 0..150
     pub sharp_radius: f32, // 0.5..3
     pub luminance_nr: f32, // 0..100
     pub color_nr: f32,     // 0..100
-    // effets
+    // effects
     pub grain: f32,      // 0..100
     pub grain_size: f32, // 0..100
     pub vignette: f32,
-    // virage partiel
+    // split toning
     pub split_shadow_hue: f32, // 0..360
     pub split_shadow_sat: f32, // 0..100
     pub split_high_hue: f32,   // 0..360
     pub split_high_sat: f32,   // 0..100
     pub split_balance: f32,
     pub shadow_tint: f32,
-    // étalonnage des couleurs : global, médiums, ombres, hautes lumières ;
-    // chaque zone = (teinte 0..360, saturation, luminance)
+    // color grading: global, midtones, shadows, highlights;
+    // each zone = (hue 0..360, saturation, luminance)
     pub grade: [[f32; 3]; 4],
-    // calibration : rouge, vert, bleu ; chaque primaire = (teinte, saturation)
+    // calibration: red, green, blue; each primary = (hue, saturation)
     pub calib: [[f32; 2]; 3],
-    // zones de tons : ombres, sombres, claires, hautes lumières, et leurs seuils (0..100)
+    // tone zones: shadows, darks, lights, highlights, and their split points (0..100)
     pub parametric: [f32; 4],
     pub parametric_splits: [f32; 3],
-    // courbes de tons : RVB, rouge, vert, bleu
+    // tone curves: RGB, red, green, blue
     pub curves: [Vec<(f32, f32)>; 4],
-    // HSL par bande : (teinte, saturation, luminance)
+    // HSL per band: (hue, saturation, luminance)
     pub hsl: [[f32; 3]; 8],
 }
 
@@ -113,7 +113,7 @@ impl Default for Retouch {
 struct Prep {
     gain: [f32; 3],
     has_gain: bool,
-    tone: [f32; 4], // ombres, hautes lumières, noirs, blancs (-1..1)
+    tone: [f32; 4], // shadows, highlights, blacks, whites (-1..1)
     has_tone: bool,
     contrast_p: f32,
     luts: Option<[Vec<f32>; 4]>,
@@ -167,17 +167,17 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
     }
 }
 
-/// Couleur de teinte pure, centrée sur le gris : ajoute une dominante.
+/// Pure hue color, centered on gray: adds a color cast.
 fn tint_rgb(hue: f32) -> [f32; 3] {
     hsv_to_rgb(hue, 1.0, 1.0).map(|v| v - 0.5)
 }
 
-/// Rayon en pixels : fraction du petit côté, au moins 1.
+/// Radius in pixels: fraction of the short side, at least 1.
 fn radius(edge: f32, frac: f32) -> usize {
     ((edge * frac).round() as usize).max(1)
 }
 
-/// Moyenne glissante 1D (bords répétés), en O(n) avec des sommes cumulées.
+/// 1D moving average (repeated edges), O(n) using cumulative sums.
 fn box1d(line: &[f32], r: usize, out: &mut [f32]) {
     let len = line.len();
     if len == 0 {
@@ -197,7 +197,7 @@ fn box1d(line: &[f32], r: usize, out: &mut [f32]) {
     }
 }
 
-/// Flou moyen 2D séparable (lignes puis colonnes).
+/// Separable 2D box blur (rows then columns).
 fn blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let mut tmp = vec![0f32; w * h];
     tmp.par_chunks_mut(w).zip(src.par_chunks(w)).for_each(|(dst, row)| box1d(row, r, dst));
@@ -216,7 +216,7 @@ fn blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     out
 }
 
-/// Bruit déterministe par bloc (même image = même grain).
+/// Deterministic per-block noise (same image = same grain).
 fn grain_noise(bx: u32, by: u32) -> f32 {
     let mut h = bx.wrapping_mul(0x9E37_79B1) ^ by.wrapping_mul(0x85EB_CA77);
     h ^= h >> 15;
@@ -239,7 +239,7 @@ impl Retouch {
     }
 
     fn prep(&self) -> Prep {
-        // exposition (IL) et balance, appliquées en linéaire
+        // exposure (EV) and balance, applied in linear
         let t = self.temperature / 100.0;
         let ti = self.tint / 100.0;
         let ev = 2f32.powf(self.exposure);
@@ -280,7 +280,7 @@ impl Retouch {
         }
     }
 
-    /// Passe spatiale : détail, bruit, grain, vignettage.
+    /// Spatial pass: detail, noise, grain, vignette.
     fn apply_spatial(&self, img: &mut Image3) {
         let (w, h) = (img.w as usize, img.h as usize);
         let n = img.plane_len();
@@ -291,7 +291,7 @@ impl Retouch {
         let y: Vec<f32> = (0..n).map(|i| luma(img.data[i], img.data[n + i], img.data[2 * n + i])).collect();
         let mid = |v: f32| 1.0 - (2.0 * v.clamp(0.0, 1.0) - 1.0).abs();
 
-        // détail sur la luminance, appliqué également aux trois canaux
+        // detail on luminance, applied equally to the three channels
         let mut delta = vec![0f32; n];
         if self.clarity != 0.0 {
             let b = blur(&y, w, h, radius(edge, 0.04));
@@ -312,7 +312,7 @@ impl Retouch {
             }
         }
 
-        // réduction du bruit : luminance (flou des canaux) et chrominance (flou de l'écart à la luminance)
+        // noise reduction: luminance (channel blur) and chrominance (blur of the difference from luminance)
         if self.luminance_nr != 0.0 || self.color_nr != 0.0 {
             let rnr = radius(edge, 0.004);
             let by = if self.color_nr != 0.0 { blur(&y, w, h, rnr) } else { Vec::new() };
@@ -333,7 +333,7 @@ impl Retouch {
             }
         }
 
-        // grain, vignettage : dernière étape, par pixel
+        // grain, vignette: last step, per pixel
         let bs = (1.0 + self.grain_size / 50.0).round().max(1.0) as u32;
         let (cx, cy) = (((w.max(2) - 1) as f32) / 2.0, ((h.max(2) - 1) as f32) / 2.0);
         for k in 0..3 {
@@ -357,14 +357,14 @@ impl Retouch {
     }
 
     fn pixel(&self, p: &Prep, mut c: [f32; 3]) -> [f32; 3] {
-        // 1. exposition + balance des blancs en linéaire
+        // 1. exposure + white balance in linear
         if p.has_gain {
             for k in 0..3 {
                 c[k] = (c[k].clamp(0.0, 1.0).powf(2.2) * p.gain[k]).max(0.0).powf(1.0 / 2.2).min(1.0);
             }
         }
 
-        // 2. ombres / hautes lumières / noirs / blancs, par zone de luminance
+        // 2. shadows / highlights / blacks / whites, by luminance zone
         if p.has_tone {
             let y = luma(c[0], c[1], c[2]);
             let w_s = 1.0 - smoothstep(0.0, 0.6, y);
@@ -384,7 +384,7 @@ impl Retouch {
             }
         }
 
-        // 2b. zones de tons (ombres, sombres, claires, hautes lumières)
+        // 2b. tone zones (shadows, darks, lights, highlights)
         if self.parametric.iter().any(|v| v.abs() > 1e-6) {
             let y = luma(c[0], c[1], c[2]);
             let s = self.parametric_splits.map(|v| (v / 100.0).clamp(0.01, 0.98));
@@ -404,7 +404,7 @@ impl Retouch {
             }
         }
 
-        // 3. contraste : courbe en S autour de 0.5 (0 et 1 restent fixes)
+        // 3. contrast: S-curve around 0.5 (0 and 1 stay fixed)
         if (p.contrast_p - 1.0).abs() > 1e-6 {
             for v in c.iter_mut() {
                 let x = v.clamp(0.0, 1.0);
@@ -414,7 +414,7 @@ impl Retouch {
             }
         }
 
-        // 4. courbes : RVB puis canal
+        // 4. curves: RGB then per channel
         if let Some(luts) = &p.luts {
             let idx = |v: f32| (v.clamp(0.0, 1.0) * (LUT_N - 1) as f32).round() as usize;
             for k in 0..3 {
@@ -423,7 +423,7 @@ impl Retouch {
             }
         }
 
-        // 4b. dehaze : étire le contraste autour du gris moyen
+        // 4b. dehaze: stretches contrast around mid gray
         if self.dehaze != 0.0 {
             let f = 1.0 + self.dehaze / 100.0 * 0.6;
             for v in c.iter_mut() {
@@ -431,7 +431,7 @@ impl Retouch {
             }
         }
 
-        // 5. vibrance (surtout les tons ternes) + saturation
+        // 5. vibrance (mostly dull tones) + saturation
         if p.sat.abs() > 1e-6 || p.vib.abs() > 1e-6 {
             let y = luma(c[0], c[1], c[2]);
             let mx = c[0].max(c[1]).max(c[2]);
@@ -443,7 +443,7 @@ impl Retouch {
             }
         }
 
-        // 5b. virage partiel : teinte des ombres et des hautes lumières
+        // 5b. split toning: tint of shadows and highlights
         let yy = luma(c[0], c[1], c[2]);
         let ws = 1.0 - smoothstep(0.0, 0.5, yy);
         let wh = smoothstep(0.5, 1.0, yy);
@@ -466,7 +466,7 @@ impl Retouch {
             c[1] += self.shadow_tint / 100.0 * 0.08 * ws;
         }
 
-        // 5c. étalonnage des couleurs : global, médiums, ombres, hautes lumières
+        // 5c. color grading: global, midtones, shadows, highlights
         if self.grade.iter().any(|z| z.iter().any(|v| v.abs() > 1e-6)) {
             let wm = 1.0 - (2.0 * yy - 1.0).abs();
             for (zi, wz) in [(0usize, 1.0f32), (1, wm), (2, ws), (3, wh)] {
@@ -487,7 +487,7 @@ impl Retouch {
             }
         }
 
-        // 6. HSL par bande de couleur
+        // 6. HSL per color band
         if let Some(hsl) = &p.hsl {
             let (h, s, v) = rgb_to_hsv(c);
             let (mut dh, mut ds, mut dl, mut wsum) = (0f32, 0f32, 0f32, 0f32);
@@ -504,7 +504,7 @@ impl Retouch {
             }
             if wsum > 0.0 {
                 let norm = 1.0 / wsum.max(1.0);
-                let colorful = smoothstep(0.0, 0.15, s); // les gris ne bougent pas
+                let colorful = smoothstep(0.0, 0.15, s); // grays do not move
                 let h2 = h + dh * norm * 0.30 * colorful;
                 let s2 = (s * (1.0 + ds * norm / 100.0)).clamp(0.0, 1.0);
                 let v2 = (v * (1.0 + dl * norm / 100.0 * 0.5 * colorful)).clamp(0.0, 1.0);
@@ -512,7 +512,7 @@ impl Retouch {
             }
         }
 
-        // 6b. calibration : décalage des primaires rouge, vert, bleu
+        // 6b. calibration: shift of the red, green, blue primaries
         if self.calib.iter().any(|p| p[0].abs() > 1e-6 || p[1].abs() > 1e-6) {
             let (h, s, v) = rgb_to_hsv(c);
             if s > 1e-4 {
@@ -530,7 +530,7 @@ impl Retouch {
         c.map(|v| v.clamp(0.0, 1.0))
     }
 
-    /// Applique la retouche (image encodée gamma 2.2 en entrée et en sortie).
+    /// Applies the retouch (gamma 2.2 encoded image as input and output).
     pub fn apply(&self, img: &mut Image3) {
         if self.is_identity() {
             return;
@@ -551,7 +551,7 @@ impl Retouch {
     }
 }
 
-/// Étape de pipeline : retouche du positif encodé.
+/// Pipeline stage: retouch of the encoded positive.
 pub struct RetouchApply {
     pub settings: Retouch,
 }
@@ -567,24 +567,24 @@ impl Stage for RetouchApply {
 }
 
 // ---------------------------------------------------------------------------
-// Import de presets Lightroom (.xmp, .lrtemplate)
+// Lightroom preset import (.xmp, .lrtemplate)
 // ---------------------------------------------------------------------------
 
 const CURVE_KEYS: [&str; 4] = ["ToneCurvePV2012", "ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"];
 
-/// Réglages Lightroom reconnus mais que le moteur ne reproduit pas.
+/// Lightroom settings that are recognized but not reproduced by the engine.
 const UNSUPPORTED: [(&str, &str); 4] = [
-    ("LensProfileEnable", "profil d'objectif"),
-    ("AutoLateralCA", "aberrations chromatiques"),
-    ("DefringePurpleAmount", "aberrations chromatiques"),
-    ("DefringeGreenAmount", "aberrations chromatiques"),
+    ("LensProfileEnable", "lens profile"),
+    ("AutoLateralCA", "chromatic aberration"),
+    ("DefringePurpleAmount", "chromatic aberration"),
+    ("DefringeGreenAmount", "chromatic aberration"),
 ];
 
 #[derive(Debug, Clone)]
 pub struct ParsedPreset {
     pub name: Option<String>,
     pub retouch: Retouch,
-    /// Fonctionnalités présentes dans le preset mais ignorées.
+    /// Features present in the preset but ignored.
     pub ignored: Vec<&'static str>,
 }
 
@@ -606,7 +606,7 @@ fn parse_xmp(text: &str) -> Parsed {
     let mut scalars = HashMap::new();
     let mut curves = HashMap::new();
 
-    // attributs crs:Clé="valeur" et éléments <crs:Clé>valeur</crs:Clé>
+    // attributes crs:Key="value" and elements <crs:Key>value</crs:Key>
     let mut rest = text;
     while let Some(pos) = rest.find("crs:") {
         let after = &rest[pos + 4..];
@@ -632,7 +632,7 @@ fn parse_xmp(text: &str) -> Parsed {
         rest = &after[key_len..];
     }
 
-    // courbes : <crs:ToneCurvePV2012><rdf:Seq><rdf:li>x, y</rdf:li>…
+    // curves: <crs:ToneCurvePV2012><rdf:Seq><rdf:li>x, y</rdf:li>…
     for key in CURVE_KEYS {
         let open = format!("<crs:{key}>");
         let close = format!("</crs:{key}>");
@@ -701,7 +701,7 @@ fn parse_lrtemplate(text: &str) -> Parsed {
     (scalars, curves, name)
 }
 
-/// Lit le contenu d'un preset Lightroom (.xmp ou .lrtemplate).
+/// Reads the contents of a Lightroom preset (.xmp or .lrtemplate).
 pub fn parse_preset(text: &str) -> Result<ParsedPreset, String> {
     let (scalars, curves, name) = if text.contains("crs:") { parse_xmp(text) } else { parse_lrtemplate(text) };
     let get = |k: &str| scalars.get(k).copied();
@@ -709,7 +709,7 @@ pub fn parse_preset(text: &str) -> Result<ParsedPreset, String> {
     let mut r = Retouch::default();
     let mut found = false;
 
-    // balance des blancs : Lightroom donne des kelvins, on les ramène à l'échelle du curseur
+    // white balance: Lightroom gives kelvins, scale them to the slider range
     if let Some(k) = get("Temperature") {
         r.temperature = if k > 1000.0 { ((k - 5500.0) / 40.0).clamp(-100.0, 100.0) } else { k.clamp(-100.0, 100.0) };
         found = true;
@@ -731,25 +731,25 @@ pub fn parse_preset(text: &str) -> Result<ParsedPreset, String> {
     set(&mut r.vibrance, "Vibrance", -100.0, 100.0);
     set(&mut r.saturation, "Saturation", -100.0, 100.0);
     set(&mut r.dehaze, "Dehaze", -100.0, 100.0);
-    // détail
+    // detail
     set(&mut r.clarity, "Clarity2012", -100.0, 100.0);
     set(&mut r.texture, "Texture", -100.0, 100.0);
     set(&mut r.sharpness, "Sharpness", 0.0, 150.0);
     set(&mut r.sharp_radius, "SharpenRadius", 0.5, 3.0);
     set(&mut r.luminance_nr, "LuminanceSmoothing", 0.0, 100.0);
     set(&mut r.color_nr, "ColorNoiseReduction", 0.0, 100.0);
-    // effets
+    // effects
     set(&mut r.grain, "GrainAmount", 0.0, 100.0);
     set(&mut r.grain_size, "GrainSize", 0.0, 100.0);
     set(&mut r.vignette, "PostCropVignetteAmount", -100.0, 100.0);
-    // virage partiel
+    // split toning
     set(&mut r.split_shadow_hue, "SplitToningShadowHue", 0.0, 360.0);
     set(&mut r.split_shadow_sat, "SplitToningShadowSaturation", 0.0, 100.0);
     set(&mut r.split_high_hue, "SplitToningHighlightHue", 0.0, 360.0);
     set(&mut r.split_high_sat, "SplitToningHighlightSaturation", 0.0, 100.0);
     set(&mut r.split_balance, "SplitToningBalance", -100.0, 100.0);
     set(&mut r.shadow_tint, "ShadowTint", -100.0, 100.0);
-    // étalonnage des couleurs
+    // color grading
     for (zi, zone) in ["Global", "Midtone", "Shadow", "Highlight"].iter().enumerate() {
         set(&mut r.grade[zi][0], &format!("ColorGrade{zone}Hue"), 0.0, 360.0);
         set(&mut r.grade[zi][1], &format!("ColorGrade{zone}Sat"), -100.0, 100.0);
@@ -760,7 +760,7 @@ pub fn parse_preset(text: &str) -> Result<ParsedPreset, String> {
         set(&mut r.calib[ci][0], &format!("{prim}Hue"), -100.0, 100.0);
         set(&mut r.calib[ci][1], &format!("{prim}Saturation"), -100.0, 100.0);
     }
-    // zones de tons
+    // tone zones
     set(&mut r.parametric[0], "ParametricShadows", -100.0, 100.0);
     set(&mut r.parametric[1], "ParametricDarks", -100.0, 100.0);
     set(&mut r.parametric[2], "ParametricLights", -100.0, 100.0);
@@ -770,14 +770,8 @@ pub fn parse_preset(text: &str) -> Result<ParsedPreset, String> {
     set(&mut r.parametric_splits[2], "ParametricHighlightSplit", 0.0, 100.0);
     // HSL
     for (b, band) in HSL_BANDS.iter().enumerate() {
-        let en = match *band {
-            "Violet" => "Purple",
-            "Rouge" => "Red",
-            "Jaune" => "Yellow",
-            "Vert" => "Green",
-            "Bleu" => "Blue",
-            other => other, // Orange, Aqua, Magenta
-        };
+        // band names are the Lightroom XMP key names
+        let en = *band;
         set(&mut r.hsl[b][0], &format!("HueAdjustment{en}"), -100.0, 100.0);
         set(&mut r.hsl[b][1], &format!("SaturationAdjustment{en}"), -100.0, 100.0);
         set(&mut r.hsl[b][2], &format!("LuminanceAdjustment{en}"), -100.0, 100.0);
@@ -789,7 +783,7 @@ pub fn parse_preset(text: &str) -> Result<ParsedPreset, String> {
         }
     }
     if !found {
-        return Err("Aucun réglage Lightroom reconnu dans ce fichier.".into());
+        return Err("No recognized Lightroom settings in this file.".into());
     }
 
     let mut ignored: Vec<&'static str> = Vec::new();
@@ -812,7 +806,7 @@ mod tests {
         [img.data[0], img.data[1], img.data[2]]
     }
 
-    /// Image plate (gris uniforme) de taille w×h, sous forme d'Image3.
+    /// Flat image (uniform gray) of size w×h, as an Image3.
     fn flat(w: u32, h: u32, v: f32) -> Image3 {
         let mut img = Image3::new(w, h);
         img.data.iter_mut().for_each(|x| *x = v);
@@ -839,10 +833,10 @@ mod tests {
         let dark = [0.12; 3];
         let bright = [0.9; 3];
         let sh = Retouch { shadows: 80.0, ..Default::default() };
-        assert!(pixel(&sh, dark)[0] > dark[0] + 0.02, "ombres +");
-        assert!((pixel(&sh, bright)[0] - bright[0]).abs() < 0.01, "ombres n'agit pas sur les hautes lumières");
+        assert!(pixel(&sh, dark)[0] > dark[0] + 0.02, "shadows +");
+        assert!((pixel(&sh, bright)[0] - bright[0]).abs() < 0.01, "shadows does not act on highlights");
         let hl = Retouch { highlights: -80.0, ..Default::default() };
-        assert!(pixel(&hl, bright)[0] < bright[0] - 0.02, "hautes lumières -");
+        assert!(pixel(&hl, bright)[0] < bright[0] - 0.02, "highlights -");
         assert!((pixel(&hl, dark)[0] - dark[0]).abs() < 0.01);
     }
 
@@ -864,7 +858,7 @@ mod tests {
         let mut r = Retouch::default();
         r.curves[0] = vec![(0.0, 0.0), (0.5, 0.7), (1.0, 1.0)];
         assert!((pixel(&r, [0.5; 3])[0] - 0.7).abs() < 0.01);
-        // courbe du bleu seule : ne touche ni le rouge ni le vert
+        // blue curve alone: affects neither red nor green
         let mut b = Retouch::default();
         b.curves[3] = vec![(0.0, 0.0), (0.5, 0.3), (1.0, 1.0)];
         let o = pixel(&b, [0.5; 3]);
@@ -894,7 +888,7 @@ mod tests {
         let sat = pixel(&Retouch { saturation: 50.0, ..Default::default() }, c);
         assert!(sat[0] - sat[2] > c[0] - c[2]);
         let warm = pixel(&Retouch { temperature: 50.0, ..Default::default() }, [0.5; 3]);
-        assert!(warm[0] > warm[2], "température + doit réchauffer : {warm:?}");
+        assert!(warm[0] > warm[2], "temperature + must warm: {warm:?}");
         let cool = pixel(&Retouch { temperature: -50.0, ..Default::default() }, [0.5; 3]);
         assert!(cool[2] > cool[0]);
     }
@@ -902,12 +896,12 @@ mod tests {
     #[test]
     fn hsl_hue_shift_moves_only_the_targeted_band() {
         let mut hsl = [[0.0; 3]; 8];
-        hsl[0][1] = -100.0; // rouge : désature
+        hsl[0][1] = -100.0; // red: desaturate
         let r = Retouch { hsl, ..Default::default() };
         let red = pixel(&r, [0.8, 0.2, 0.2]);
-        assert!(red[0] - red[1] < 0.8 - 0.2 - 0.2, "le rouge doit se désaturer : {red:?}");
+        assert!(red[0] - red[1] < 0.8 - 0.2 - 0.2, "red must desaturate: {red:?}");
         let blue = pixel(&r, [0.2, 0.2, 0.8]);
-        assert!((blue[2] - 0.8).abs() < 0.02, "le bleu ne bouge pas : {blue:?}");
+        assert!((blue[2] - 0.8).abs() < 0.02, "blue does not move: {blue:?}");
     }
 
     #[test]
@@ -916,12 +910,12 @@ mod tests {
         let mut img = flat(40, 30, 0.4);
         r.apply(&mut img);
         let first = img.data[0];
-        assert!(img.data.iter().all(|v| (v - first).abs() < 1e-5), "une image plate ne doit pas bouger");
+        assert!(img.data.iter().all(|v| (v - first).abs() < 1e-5), "a flat image must not change");
     }
 
     #[test]
     fn sharpness_increases_local_contrast_at_an_edge() {
-        // bord vertical net : la netteté accentue l'écart de part et d'autre
+        // sharp vertical edge: sharpness accentuates the gap on either side
         let (w, h) = (40u32, 10u32);
         let mut img = Image3::new(w, h);
         let n = img.plane_len();
@@ -943,8 +937,8 @@ mod tests {
         Retouch { vignette: -80.0, ..Default::default() }.apply(&mut img);
         let centre = img.data[20 * 51 + 25];
         let corner = img.data[0];
-        assert!((centre - 0.5).abs() < 0.01, "le centre reste intact : {centre}");
-        assert!(corner < 0.4, "le coin doit s'assombrir : {corner}");
+        assert!((centre - 0.5).abs() < 0.01, "the center stays intact: {centre}");
+        assert!(corner < 0.4, "the corner must darken: {corner}");
     }
 
     #[test]
@@ -955,17 +949,17 @@ mod tests {
         r.apply(&mut a);
         r.apply(&mut b);
         assert_eq!(a.data, b.data);
-        assert!(a.data.iter().any(|v| (v - 0.5).abs() > 1e-3), "le grain doit se voir");
+        assert!(a.data.iter().any(|v| (v - 0.5).abs() > 1e-3), "the grain must be visible");
     }
 
     #[test]
     fn split_toning_tints_only_the_targeted_tones() {
-        // ombres teintées en bleu (hue 240), hautes lumières intactes
+        // shadows tinted blue (hue 240), highlights untouched
         let r = Retouch { split_shadow_hue: 240.0, split_shadow_sat: 80.0, ..Default::default() };
         let dark = pixel(&r, [0.1; 3]);
-        assert!(dark[2] > dark[0] + 0.01, "ombres : {dark:?}");
+        assert!(dark[2] > dark[0] + 0.01, "shadows: {dark:?}");
         let bright = pixel(&r, [0.95; 3]);
-        assert!((bright[2] - bright[0]).abs() < 0.01, "hautes lumières : {bright:?}");
+        assert!((bright[2] - bright[0]).abs() < 0.01, "highlights: {bright:?}");
     }
 
     #[test]
@@ -973,9 +967,9 @@ mod tests {
         let r = Retouch { calib: [[0.0, 0.0], [0.0, 0.0], [0.0, -100.0]], ..Default::default() };
         let blue = pixel(&r, [0.2, 0.2, 0.8]);
         let blue_in = 0.8 - 0.2;
-        assert!(blue[2] - blue[0] < blue_in - 0.1, "le bleu doit se désaturer : {blue:?}");
+        assert!(blue[2] - blue[0] < blue_in - 0.1, "blue must desaturate: {blue:?}");
         let red = pixel(&r, [0.8, 0.2, 0.2]);
-        assert!((red[0] - 0.8).abs() < 0.02, "le rouge ne bouge pas : {red:?}");
+        assert!((red[0] - 0.8).abs() < 0.02, "red does not move: {red:?}");
     }
 
     #[test]
@@ -990,7 +984,7 @@ mod tests {
    crs:Saturation="-10" crs:Vibrance="+15" crs:Clarity2012="+25" crs:GrainAmount="30"
    crs:HueAdjustmentOrange="-12" crs:SaturationAdjustmentPurple="+8" crs:LuminanceAdjustmentBlue="-20"
    crs:HasSettings="True">
-   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Portra chaud</rdf:li></rdf:Alt></crs:Name>
+   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Warm Portra</rdf:li></rdf:Alt></crs:Name>
    <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 150</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
    <crs:ToneCurvePV2012Blue><rdf:Seq><rdf:li>0, 10</rdf:li><rdf:li>255, 245</rdf:li></rdf:Seq></crs:ToneCurvePV2012Blue>
    </rdf:Description></rdf:RDF></x:xmpmeta>"#;
@@ -998,12 +992,12 @@ mod tests {
     #[test]
     fn parses_an_xmp_preset() {
         let p = parse_preset(XMP).unwrap();
-        assert_eq!(p.name.as_deref(), Some("Portra chaud"));
+        assert_eq!(p.name.as_deref(), Some("Warm Portra"));
         let r = &p.retouch;
         assert_eq!((r.exposure, r.contrast, r.highlights, r.saturation, r.vibrance), (0.5, 20.0, -35.0, -10.0, 15.0));
-        assert_eq!(r.hsl[1][0], -12.0); // orange, teinte
-        assert_eq!(r.hsl[6][1], 8.0); // violet, saturation
-        assert_eq!(r.hsl[5][2], -20.0); // bleu, luminance
+        assert_eq!(r.hsl[1][0], -12.0); // orange, hue
+        assert_eq!(r.hsl[6][1], 8.0); // purple, saturation
+        assert_eq!(r.hsl[5][2], -20.0); // blue, luminance
         assert_eq!((r.clarity, r.grain), (25.0, 30.0));
         assert_eq!(r.curves[0].len(), 3);
         assert!((r.curves[0][1].0 - 128.0 / 255.0).abs() < 1e-5 && (r.curves[0][1].1 - 150.0 / 255.0).abs() < 1e-5);
@@ -1030,14 +1024,14 @@ mod tests {
         assert_eq!((r.grade[1][0], r.grade[1][1], r.grade[2][2]), (120.0, 30.0, -20.0));
         assert_eq!((r.calib[0][0], r.calib[2][1], r.shadow_tint), (10.0, -25.0, 8.0));
         assert_eq!((r.parametric[0], r.parametric[2], r.parametric_splits[0]), (-15.0, 12.0, 30.0));
-        assert_eq!(p.ignored, vec!["profil d'objectif"]);
+        assert_eq!(p.ignored, vec!["lens profile"]);
     }
 
     #[test]
     fn parses_a_lrtemplate_preset() {
-        let t = "s = {\n id = \"x\",\n title = \"Doux\",\n value = {\n  settings = {\n   Exposure2012 = 0.25,\n   Shadows2012 = 30,\n   ToneCurvePV2012 = {\n    0, 0,\n    64, 80,\n    255, 255,\n   },\n   Dehaze = 12,\n  },\n },\n}";
+        let t = "s = {\n id = \"x\",\n title = \"Soft\",\n value = {\n  settings = {\n   Exposure2012 = 0.25,\n   Shadows2012 = 30,\n   ToneCurvePV2012 = {\n    0, 0,\n    64, 80,\n    255, 255,\n   },\n   Dehaze = 12,\n  },\n },\n}";
         let p = parse_preset(t).unwrap();
-        assert_eq!(p.name.as_deref(), Some("Doux"));
+        assert_eq!(p.name.as_deref(), Some("Soft"));
         assert_eq!((p.retouch.exposure, p.retouch.shadows), (0.25, 30.0));
         assert_eq!(p.retouch.curves[0].len(), 3);
         assert_eq!(p.retouch.dehaze, 12.0);

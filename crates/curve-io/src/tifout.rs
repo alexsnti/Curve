@@ -1,25 +1,25 @@
-//! Écriture TIFF manuelle avec profil ICC embarqué (sRGB, gamma 2.2).
+//! Manual TIFF writing with an embedded ICC profile (sRGB, gamma 2.2).
 //!
-//! Un TIFF minimal mais complet : IFD trié, 16 bits par canal, compression
-//! none, PhotometricInterpretation=2 (RGB), tag 34675 (ICCProfile).
+//! A minimal but complete TIFF: sorted IFD, 16 bits per channel, no
+//! compression, PhotometricInterpretation=2 (RGB), tag 34675 (ICCProfile).
 
 use std::path::Path;
 
 // ---------------------------------------------------------------------------
-// Profil ICC minimal (v4, matrice sRGB, courbes parametriques type 4)
+// Minimal ICC profile (v4, sRGB matrix, type 4 parametric curves)
 // ---------------------------------------------------------------------------
 
 fn s15f16(v: f64) -> [u8; 4] {
     ((v * 65536.0).round() as i32).to_be_bytes()
 }
 
-/// Génère un profil ICC sRGB (primaires sRGB, TRC sRGB paramétrique type 4).
-/// Les primaires sont en PCS D50 (adaptation Bradford, valeurs canoniques).
+/// Generates an sRGB ICC profile (sRGB primaries, type 4 parametric sRGB TRC).
+/// The primaries are in D50 PCS (Bradford adaptation, canonical values).
 pub fn build_srgb_gamma_icc() -> Vec<u8> {
     const HDR: usize = 128;
 
     // --- tags -------------------------------------------------------------
-    // texte : sig 'text' ou 'desc' + reserved + count + chaîne nul-terminée
+    // text: sig 'text' or 'desc' + reserved + count + null-terminated string
     fn text_tag(sig: &[u8; 4], s: &str) -> Vec<u8> {
         let mut t = Vec::new();
         t.extend_from_slice(sig);
@@ -43,7 +43,7 @@ pub fn build_srgb_gamma_icc() -> Vec<u8> {
         t
     };
 
-    // type 4 : gamma, a, b, c, d  ->  y = (a*x + b)^g pour x >= d, c*x sinon
+    // type 4 : gamma, a, b, c, d  ->  y = (a*x + b)^g for x >= d, c*x otherwise
     let para_trc = || -> Vec<u8> {
         let mut t = Vec::new();
         t.extend_from_slice(b"para");
@@ -66,7 +66,7 @@ pub fn build_srgb_gamma_icc() -> Vec<u8> {
     let gtrc = para_trc();
     let btrc = para_trc();
 
-    // tags triés alphanumériquement (obligation ICC)
+    // tags sorted alphanumerically (ICC requirement)
     let tags: [([u8; 4], &Vec<u8>); 9] = [
         (*b"bTRC", &btrc),
         (*b"bXYZ", &bxyz),
@@ -80,7 +80,7 @@ pub fn build_srgb_gamma_icc() -> Vec<u8> {
     ];
 
     let tag_table_size = 4 + 12 * tags.len();
-    let mut data_offsets: Vec<(usize, usize)> = Vec::new(); // (index dans buf, taille)
+    let mut data_offsets: Vec<(usize, usize)> = Vec::new(); // (index in buf, size)
     let mut tags_data: Vec<u8> = Vec::new();
     let mut table_entries: Vec<u8> = Vec::new();
     for (sig, bytes) in &tags {
@@ -100,24 +100,24 @@ pub fn build_srgb_gamma_icc() -> Vec<u8> {
     let mut out = vec![0u8; total];
 
     // --- header -----------------------------------------------------------
-    out[0..4].copy_from_slice(&(total as u32).to_be_bytes()); // taille (patchée)
+    out[0..4].copy_from_slice(&(total as u32).to_be_bytes()); // size (patched)
     out[4..8].copy_from_slice(&0u32.to_be_bytes()); // CMM
     out[8..12].copy_from_slice(&0x0440_0000_u32.to_be_bytes()); // v4.4
     out[12..16].copy_from_slice(b"mntr"); // device class
     out[16..20].copy_from_slice(b"RGB "); // data color space
     out[20..24].copy_from_slice(b"XYZ "); // PCS
-    // date : 2025-01-01 00:00:00
+    // date: 2025-01-01 00:00:00
     for (i, v) in [2025u16, 1, 1, 0, 0, 0].iter().enumerate() {
         out[24 + 2 * i..26 + 2 * i].copy_from_slice(&v.to_be_bytes());
     }
     out[36..40].copy_from_slice(b"acsp");
-    // rendering intent 0 (perceptual) à 64, PCS D50 à 68
+    // rendering intent 0 (perceptual) at 64, PCS D50 at 68
     let d50 = s15f16_triplet(0.964_2, 1.0, 0.824_9);
     for (i, b) in d50.iter().flatten().enumerate() {
         out[68 + i] = *b;
     }
 
-    // table des tags
+    // tag table
     out[HDR..HDR + 4].copy_from_slice(&(tags.len() as u32).to_be_bytes());
     out[HDR + 4..HDR + tag_table_size].copy_from_slice(&table_entries);
     out[HDR + tag_table_size..total].copy_from_slice(&tags_data);
@@ -129,7 +129,7 @@ fn s15f16_triplet(x: f64, y: f64, z: f64) -> [[u8; 4]; 3] {
 }
 
 // ---------------------------------------------------------------------------
-// Écriture TIFF
+// TIFF writing
 // ---------------------------------------------------------------------------
 
 const T_LONG: u16 = 4;
@@ -140,13 +140,13 @@ struct Entry {
     tag: u16,
     typ: u16,
     count: u32,
-    /// valeur inline (<= 4 octets) ou offset
+    /// inline value (<= 4 bytes) or offset
     value: u32,
     inline_bytes: Option<[u8; 4]>,
 }
 
-/// Écrit un TIFF RGB 16 bits avec profil ICC embarqué
-/// (décompresse zéro : compression=none, un seul strip).
+/// Writes a 16-bit RGB TIFF with an embedded ICC profile
+/// (zero decompression: compression=none, a single strip).
 pub fn save_tiff_rgb16_icc(
     path: &Path,
     w: u32,
@@ -155,7 +155,7 @@ pub fn save_tiff_rgb16_icc(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let expected = 3 * (w as usize) * (h as usize);
     if data.len() != expected {
-        return Err("taille de buffer incohérente avec les dimensions".into());
+        return Err("buffer size inconsistent with dimensions".into());
     }
 
     let icc = build_srgb_gamma_icc();
@@ -178,7 +178,7 @@ pub fn save_tiff_rgb16_icc(
     pos = align2(pos);
     let off_ifd = pos;
 
-    // 13 entrées, triées par id croissant (exigence TIFF6)
+    // 13 entries, sorted by ascending id (TIFF6 requirement)
     let inline = |v: u32| {
         let lo = v as u16;
         Some([lo as u8, (lo >> 8) as u8, 0, 0])
@@ -207,7 +207,7 @@ pub fn save_tiff_rgb16_icc(
     buf[2..4].copy_from_slice(&42u16.to_le_bytes());
     buf[4..8].copy_from_slice(&off_ifd.to_le_bytes());
 
-    // pixels (LE natif)
+    // pixels (native LE)
     let mut pix = vec![0u8; pixel_bytes as usize];
     pix.copy_from_slice(bytemuck_bytes(data));
     buf[off_pixels as usize..off_pixels as usize + pixel_bytes as usize].copy_from_slice(&pix);
@@ -216,7 +216,7 @@ pub fn save_tiff_rgb16_icc(
     for (i, b) in [16u16, 16, 16].iter().enumerate() {
         buf[off_bits as usize + 2 * i..off_bits as usize + 2 * i + 2].copy_from_slice(&b.to_le_bytes());
     }
-    // résolutions 72/1
+    // resolutions 72/1
     for off in [off_xres, off_yres] {
         buf[off as usize..off as usize + 4].copy_from_slice(&72u32.to_le_bytes());
         buf[off as usize + 4..off as usize + 8].copy_from_slice(&1u32.to_le_bytes());
@@ -248,7 +248,7 @@ fn align2(pos: u32) -> u32 {
     (pos + 1) / 2 * 2
 }
 
-/// Réinterprétation byte-slice d'un échantillonnage u16 (little-endian natif).
+/// Byte-slice reinterpretation of a u16 sample buffer (native little-endian).
 fn bytemuck_bytes(data: &[u16]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 2) }
 }

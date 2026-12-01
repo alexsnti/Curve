@@ -1,5 +1,5 @@
-//! Teste la détection de cadre sur un dossier de scans et écrit une planche de contrôle.
-//! Usage : autocrop_sheet <dossier> <sortie.jpg>
+//! Tests frame detection on a folder of scans and writes a contact sheet.
+//! Usage: autocrop_sheet <folder> <output.jpg>
 use curve_io::{autocrop::detect_frame, load_rgb16, Rgb16};
 
 fn main() {
@@ -22,8 +22,8 @@ fn main() {
         let (ox, oy) = ((k % cols) * cell + 4, (k / cols) * cell + 4);
         let crop = detect_frame(&img);
         match crop {
-            Some(c) => println!("{:<24} cadre x {:.3}-{:.3}  y {:.3}-{:.3}", f.file_name().unwrap().to_string_lossy(), c.x0, c.x1, c.y0, c.y1),
-            None => println!("{:<24} AUCUN CADRE", f.file_name().unwrap().to_string_lossy()),
+            Some(c) => println!("{:<24} frame x {:.3}-{:.3}  y {:.3}-{:.3}", f.file_name().unwrap().to_string_lossy(), c.x0, c.x1, c.y0, c.y1),
+            None => println!("{:<24} NO FRAME", f.file_name().unwrap().to_string_lossy()),
         }
         for y in 0..th_h {
             for x in 0..tw {
@@ -49,7 +49,7 @@ fn main() {
             }
         }
     }
-    // la planche est en 16 bits linéaires : on l'encode pour la rendre lisible
+    // the sheet is 16-bit linear: encode it to make it readable
     let data: Vec<u16> = sheet.iter().map(|&v| ((v as f32 / 65535.0).powf(1.0 / 2.2) * 65535.0) as u16).collect();
     curve_io::save_rgb16(std::path::Path::new(&a[2]), &Rgb16 { w: sw as u32, h: sh as u32, data }).unwrap();
 }

@@ -1,5 +1,5 @@
-//! Essai de la correction ponctuelle sur des marques repérées à la main.
-//! Usage : heal_demo <scan> <sortie.jpg>
+//! Spot-healing trial on marks located by hand.
+//! Usage: heal_demo <scan> <output.jpg>
 use curve_core::*;
 use curve_io::{autocrop::detect_frame, load_rgb16, CropNorm, Rgb16};
 fn main() {
@@ -19,11 +19,11 @@ fn main() {
         .push(Box::new(EncodeOutput))
         .execute(&mut img);
     let before = img.clone();
-    // positions relevées sur la vue de 1550x1600 px
+    // positions read off the 1550x1600 px view
     let pts = [(365.0, 130.0), (1185.0, 212.0), (960.0, 372.0), (1390.0, 412.0)];
     let spots: Vec<Spot> = pts.iter().map(|&(x, y)| Spot { x: x / 1550.0, y: y / 1600.0, r: 0.011 }).collect();
     heal_spots(&mut img, &spots);
-    // planche : pour chaque point, avant (haut) / après (bas), 240x240 px à 1:1
+    // sheet: for each point, before (top) / after (bottom), 240x240 px at 1:1
     let (w, n) = (img.w as usize, img.plane_len());
     let size = 240usize;
     let mut out = vec![0u16; 3 * (size * pts.len()) * (size * 2)];

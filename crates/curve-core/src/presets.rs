@@ -1,4 +1,4 @@
-//! Presets scanner : gamma d'entrée des fichiers scannés.
+//! Scanner presets: input gamma of scanned files.
 
 #[derive(Debug, Clone, Copy)]
 pub struct ScannerPreset {

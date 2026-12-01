@@ -1,6 +1,6 @@
-//! curve-gui : aperçu interactif de conversion négatif -> positif.
+//! curve-gui: interactive negative -> positive conversion preview.
 
-// version release sous Windows : pas de fenêtre de console derrière l'interface
+// release build on Windows: no console window behind the UI
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 mod i18n;
@@ -23,10 +23,10 @@ use curve_core::{heal_spots, identity_curve, monotone_lut, parse_preset, Retouch
 use curve_io::Rgb16;
 
 const PREVIEW_EDGE: u32 = 720;
-/// Taille de l'image affichée par le pinceau correcteur (assez grande pour viser une poussière).
+/// Size of the image shown by the healing brush (large enough to aim at a dust spot).
 const SPOT_EDGE: u32 = 3000;
 
-/// Poignées du cadre : 4 coins et 4 milieux de côté, en fractions (x, y) du cadre.
+/// Crop frame handles: 4 corners and 4 side midpoints, as (x, y) fractions of the frame.
 const CROP_HANDLES: [(f32, f32); 8] = [
     (0.0, 0.0),
     (0.5, 0.0),
@@ -38,14 +38,14 @@ const CROP_HANDLES: [(f32, f32); 8] = [
     (0.0, 0.5),
 ];
 
-/// Geste en cours sur le cadre de recadrage.
+/// Gesture in progress on the crop frame.
 #[derive(Debug, Clone, Copy)]
 enum CropDrag {
-    /// Nouveau tracé depuis ce point (coordonnées normalisées).
+    /// New frame drawn from this point (normalized coordinates).
     New(egui::Pos2),
-    /// Déplacement du cadre entier.
+    /// Moving the whole frame.
     Move { start: egui::Pos2, orig: egui::Rect },
-    /// Redimensionnement par la poignée `handle`.
+    /// Resizing by the `handle` grip.
     Resize { handle: usize, orig: egui::Rect },
 }
 
@@ -55,7 +55,7 @@ enum CropHit {
     Outside,
 }
 
-/// Que touche le pointeur ? `rect` est l'image à l'écran, `crop` le cadre normalisé.
+/// What is the pointer touching? `rect` is the image on screen, `crop` the normalized frame.
 fn crop_hit(rect: egui::Rect, crop: Option<egui::Rect>, pos: egui::Pos2) -> CropHit {
     let Some(c) = crop else { return CropHit::Outside };
     let sel = egui::Rect::from_min_max(norm_to_pos(rect, c.min), norm_to_pos(rect, c.max));
@@ -72,7 +72,7 @@ fn crop_hit(rect: egui::Rect, crop: Option<egui::Rect>, pos: egui::Pos2) -> Crop
     }
 }
 
-/// Nouveau cadre normalisé après un geste, `p` étant la position actuelle du pointeur (0..1).
+/// New normalized frame after a gesture, `p` being the current pointer position (0..1).
 fn apply_crop_drag(kind: CropDrag, p: egui::Pos2) -> egui::Rect {
     const MIN: f32 = 0.02;
     let clamp01 = |v: f32| v.clamp(0.0, 1.0);
@@ -101,7 +101,7 @@ fn apply_crop_drag(kind: CropDrag, p: egui::Pos2) -> egui::Rect {
     }
 }
 
-/// Tout ce qu'il faut pour calculer un aperçu, hors du fil de l'interface.
+/// Everything needed to compute a preview off the UI thread.
 #[derive(Clone)]
 struct RenderJob {
     positive: bool,
@@ -113,7 +113,7 @@ struct RenderJob {
     crop: Option<egui::Rect>,
 }
 
-/// Aperçu calculé : pixels RGBA du négatif et du positif, histogramme du positif.
+/// Computed preview: RGBA pixels of the negative and the positive, histogram of the positive.
 struct Rendered {
     w: usize,
     h: usize,
@@ -122,9 +122,9 @@ struct Rendered {
     hist: Box<[[f32; HIST_BINS]; 3]>,
 }
 
-/// Calcule l'aperçu d'une image à la taille `edge` (plus grand côté, en pixels).
+/// Computes the preview of an image at size `edge` (longest side, in pixels).
 fn render_preview(full: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
-    // recadrage AVANT miniature ET analyse : l'image analysée est la zone conservée
+    // crop BEFORE thumbnail AND analysis: the analyzed image is the kept area
     let th = match job.crop {
         Some(c) => {
             let cr = curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y };
@@ -135,7 +135,7 @@ fn render_preview(full: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
     let (w, h) = (th.w as usize, th.h as usize);
     let n = w * h;
 
-    // négatif : valeurs d'origine, affichage brut
+    // negative: original values, raw display
     let mut neg = Vec::with_capacity(4 * n);
     for c in th.data.chunks_exact(3) {
         neg.extend_from_slice(&[(c[0] >> 8) as u8, (c[1] >> 8) as u8, (c[2] >> 8) as u8, 255]);
@@ -143,7 +143,7 @@ fn render_preview(full: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
 
     let mut img = Image3::from_rgb16(th.w, th.h, &th.data);
     if job.positive {
-        // image positive (JPG généré) : poussières puis retouche, sans reconvertir
+        // positive image (generated JPG): dust spots then retouching, no reconversion
         if !job.spots.is_empty() {
             heal_spots(&mut img, &map_spots(&job.spots, job.crop));
         }
@@ -170,14 +170,14 @@ fn render_preview(full: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
     Rendered { w, h, neg, pos, hist }
 }
 
-/// Onglet actif du panneau de droite.
+/// Active tab of the right-hand panel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tab {
     Conversion,
-    Retouche,
+    Retouch,
 }
 
-/// Vue du centre : positif, négatif ou les deux côte à côte.
+/// Center view: positive, negative, or both side by side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum View {
     Positive,
@@ -185,7 +185,7 @@ enum View {
     Split,
 }
 
-/// Tous les réglages d'une image (conversion + retouche).
+/// All the settings of an image (conversion + retouching).
 #[derive(Debug, Clone, PartialEq)]
 struct Settings {
     preset_id: &'static str,
@@ -202,7 +202,7 @@ struct Settings {
     white_q: f32,
     black_q: f32,
     retouch: Retouch,
-    /// Nom du preset choisi dans l'onglet Retouche (None = aucun).
+    /// Name of the preset chosen in the Retouch tab (None = none).
     preset: Option<String>,
 }
 
@@ -228,16 +228,16 @@ impl Default for Settings {
     }
 }
 
-/// Une image ouverte dans la session (entrée de la pellicule).
+/// An image opened in the session (filmstrip entry).
 struct Doc {
     path: PathBuf,
     full: Arc<Rgb16>,
     crop: Option<egui::Rect>,
-    /// Cadre suggéré à l'import (pas appliqué tant que l'utilisateur ne valide pas).
+    /// Frame suggested at import (not applied until the user confirms).
     suggestion: Option<egui::Rect>,
-    /// Pour une image positive (JPG généré) : le négatif d'où elle vient.
+    /// For a positive image (generated JPG): the negative it comes from.
     origin: Option<PathBuf>,
-    /// Points corrigés (poussières), en coordonnées de l'image entière.
+    /// Healed spots (dust), in whole-image coordinates.
     spots: Vec<Spot>,
     settings: Settings,
     thumb: egui::TextureHandle,
@@ -245,7 +245,7 @@ struct Doc {
 
 const HIST_BINS: usize = 128;
 
-/// Preset de retouche importé (fichier .xmp ou .lrtemplate).
+/// Imported retouching preset (.xmp or .lrtemplate file).
 #[derive(Debug, Clone)]
 struct UserPreset {
     name: String,
@@ -254,7 +254,7 @@ struct UserPreset {
     ignored: Vec<&'static str>,
 }
 
-/// Transformation géométrique de l'image source.
+/// Geometric transform of the source image.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Transform {
     RotateLeft,
@@ -263,7 +263,7 @@ enum Transform {
 }
 
 impl Transform {
-    /// Point normalisé (0..1) de l'ancienne orientation -> nouvelle orientation.
+    /// Normalized point (0..1) from the old orientation -> new orientation.
     fn map_point(self, p: egui::Pos2) -> egui::Pos2 {
         match self {
             Transform::RotateRight => egui::pos2(1.0 - p.y, p.x),
@@ -279,9 +279,9 @@ impl Transform {
 
 enum JobResult {
     Loaded { path: PathBuf, full: Rgb16, load_secs: f32 },
-    /// Aperçu haute résolution calculé en arrière-plan (None : le calcul a échoué).
+    /// High-resolution preview computed in the background (None: the computation failed).
     HiRes { gen: u64, edge: u32, rendered: Option<Rendered> },
-    /// JPG généré depuis un négatif : à ouvrir comme image positive.
+    /// JPG generated from a negative: to be opened as a positive image.
     Generated { path: PathBuf, origin: PathBuf },
     Analyzed { text: String },
    Msg { ok: bool, text: String },
@@ -302,14 +302,14 @@ struct CurveApp {
     color_sep: f32,
     film_gamma: f32,
     tone: TonePreset,
-    film_id: &'static str, // "none" ou id de FILM_PROFILES
+    film_id: &'static str, // "none" or an id from FILM_PROFILES
     detect_border: bool,
     inversion: InversionMode,
     auto_tone: bool,
     analysis_info: String,
     crop_mode: bool,
-    crop: Option<egui::Rect>, // normalisé 0..1 sur l'image complète
-    crop_before: Option<egui::Rect>, // recadrage en vigueur avant d'entrer en mode Recadrer
+    crop: Option<egui::Rect>, // normalized 0..1 over the full image
+    crop_before: Option<egui::Rect>, // crop in effect before entering Crop mode
     drag_start: Option<egui::Pos2>,
     white_q: f32,
     black_q: f32,
@@ -331,12 +331,12 @@ struct CurveApp {
     preset_sel: Option<String>,
     show_presets: bool,
     suggestion: Option<egui::Rect>,
-    /// JPG en cours d'ouverture après génération : (fichier, négatif d'origine).
+    /// JPG being opened after generation: (file, original negative).
     pending_positive: Option<(PathBuf, PathBuf)>,
     crop_drag: Option<CropDrag>,
-    /// Le cadre en cours d'édition vient de la détection automatique.
+    /// The frame being edited comes from automatic detection.
     crop_suggested: bool,
-    /// Pinceau correcteur : points corrigés de l'image courante, mode actif, taille du pinceau (px écran).
+    /// Healing brush: healed spots of the current image, active mode, brush size (screen px).
     spots: Vec<Spot>,
     spot_mode: bool,
     brush: f32,
@@ -346,14 +346,14 @@ struct CurveApp {
     spot_img: Option<Image3>,
     spot_tex: Option<egui::TextureHandle>,
     spot_dirty: bool,
-    /// Numéro de l'aperçu courant : change à chaque recalcul.
+    /// Number of the current preview: changes on every recomputation.
     render_gen: u64,
-    /// Aperçu haute résolution (génération, taille, négatif, positif), valable pour `render_gen`.
+    /// High-resolution preview (generation, size, negative, positive), valid for `render_gen`.
     hires: Option<(u64, u32, egui::TextureHandle, egui::TextureHandle)>,
     hires_busy: bool,
-    /// Dernier changement d'aperçu ou de zoom : la haute résolution attend que ça se stabilise.
+    /// Last preview or zoom change: the high resolution waits for things to settle.
     last_change: std::time::Instant,
-    /// Plus grand côté de l'image à l'écran, en pixels réels.
+    /// Longest side of the image on screen, in real pixels.
     disp_px: f32,
 }
 
@@ -387,7 +387,7 @@ impl CurveApp {
             white_q: 0.99,
             black_q: 0.002,
             busy: false,
-            status: "Aucun fichier ouvert.".to_string(),
+            status: "No file open.".to_string(),
             dirty: false,
             retouch: Retouch::default(),
             tab: Tab::Conversion,
@@ -459,12 +459,12 @@ impl CurveApp {
             tone: self.tone,
             retouch: self.retouch.clone(),
             spots: self.spots.clone(),
-            // pendant le tracé du recadrage, on affiche l'image ENTIÈRE pour pouvoir tracer
+            // while drawing the crop, the ENTIRE image is shown so it can be drawn
             crop: self.crop.filter(|_| !self.crop_mode),
         }
     }
 
-    /// Textures à afficher : la haute résolution si elle correspond à l'aperçu courant.
+    /// Textures to display: the high resolution if it matches the current preview.
     fn display_textures(&self) -> (Option<egui::TextureHandle>, Option<egui::TextureHandle>) {
         match &self.hires {
             Some((gen, _, neg, pos)) if *gen == self.render_gen => (Some(neg.clone()), Some(pos.clone())),
@@ -472,7 +472,7 @@ impl CurveApp {
         }
     }
 
-    /// Résolution utile pour l'affichage actuel.
+    /// Useful resolution for the current display.
     fn wanted_edge(&self) -> u32 {
         if self.disp_px <= 1000.0 {
             PREVIEW_EDGE
@@ -483,8 +483,8 @@ impl CurveApp {
         }
     }
 
-    /// Lance, hors du fil de l'interface, un aperçu plus fin quand l'image est agrandie.
-    /// Il n'est demandé qu'une fois le zoom et les réglages stabilisés.
+    /// Starts, off the UI thread, a finer preview when the image is zoomed in.
+    /// It is only requested once the zoom and settings have settled.
     fn maybe_request_hires(&mut self, ctx: &egui::Context) {
         if self.spot_mode || self.dirty || self.hires_busy {
             return;
@@ -518,10 +518,10 @@ impl CurveApp {
             self.view = View::Positive;
         }
         self.drag_start = None;
-        self.dirty = true; // image entière pendant le tracé
+        self.dirty = true; // whole image while drawing
     }
 
-    /// Garde le tracé (ou l'ancien recadrage si rien n'a été tracé).
+    /// Keeps the drawn frame (or the previous crop if nothing was drawn).
     fn apply_crop(&mut self) {
         self.crop_suggested = false;
         if matches!(self.crop, Some(r) if r.width() < 0.015 || r.height() < 0.015) {
@@ -533,7 +533,7 @@ impl CurveApp {
         self.dirty = true;
     }
 
-    /// Revient au recadrage d'avant le tracé.
+    /// Goes back to the crop from before the drawing.
     fn cancel_crop(&mut self) {
         self.crop_suggested = false;
         self.crop = self.crop_before;
@@ -543,10 +543,10 @@ impl CurveApp {
     }
 
     // ---------------------------------------------------------------------
-    // Pinceau correcteur
+    // Healing brush
     // ---------------------------------------------------------------------
 
-    /// Remet à zéro l'état d'affichage du pinceau (sans toucher aux points).
+    /// Resets the brush display state (without touching the spots).
     fn reset_spot_view(&mut self) {
         self.spot_mode = false;
         self.spot_base = None;
@@ -569,10 +569,10 @@ impl CurveApp {
         self.reset_spot_view();
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;
-        self.dirty = true; // l'aperçu normal reprend, avec les points corrigés
+        self.dirty = true; // the normal preview resumes, with the healed spots
     }
 
-    /// Recalcule l'image corrigée depuis la base : après un retrait ou un effacement.
+    /// Recomputes the healed image from the base: after a removal or a clear.
     fn rebuild_spot_image(&mut self) {
         if let Some(base) = &self.spot_base {
             let mut im = base.clone();
@@ -595,7 +595,7 @@ impl CurveApp {
         }
     }
 
-    /// Prépare l'image agrandie et sa texture au besoin.
+    /// Prepares the enlarged image and its texture as needed.
     fn ensure_spot_view(&mut self, ctx: &egui::Context) {
         if self.spot_base.is_none() {
             let Some(full) = self.full.clone() else { return };
@@ -623,9 +623,9 @@ impl CurveApp {
         }
     }
 
-    /// Zoom (molette, autour du pointeur) et déplacement de l'image. Retourne le rectangle
-    /// de l'image à l'écran. `pan_primary` : le glisser du bouton principal déplace l'image
-    /// (sinon, bouton du milieu seulement, pour ne pas gêner le tracé du recadrage).
+    /// Zoom (wheel, around the pointer) and panning of the image. Returns the rectangle
+    /// of the image on screen. `pan_primary`: dragging with the primary button pans the image
+    /// (otherwise, middle button only, so as not to get in the way of drawing the crop).
     fn view_transform(&mut self, ctx: &egui::Context, resp: &egui::Response, fit: egui::Rect, pan_primary: bool) -> egui::Rect {
         let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 && resp.hovered() {
@@ -654,7 +654,7 @@ impl CurveApp {
         rect
     }
 
-    /// Zone centrale en mode pinceau : zoom (molette), déplacement (glisser), clic pour corriger.
+    /// Central area in brush mode: zoom (wheel), pan (drag), click to heal.
     fn spot_canvas(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, area: egui::Rect) {
         self.ensure_spot_view(ctx);
         let Some(tex) = self.spot_tex.clone() else { return };
@@ -670,7 +670,7 @@ impl CurveApp {
             egui::Color32::WHITE,
         );
 
-        // clic : nouvelle correction ; clic droit : retire la plus proche
+        // click: new fix; right-click: remove the nearest one
         let to_norm = |p: egui::Pos2| egui::pos2((p.x - rect.left()) / rect.width(), (p.y - rect.top()) / rect.height());
         if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
@@ -704,7 +704,7 @@ impl CurveApp {
             }
         }
 
-        // points déjà corrigés, et pinceau sous le pointeur
+        // spots already healed, and the brush under the pointer
         for s in &self.spots {
             let c = egui::pos2(rect.left() + s.x * rect.width(), rect.top() + s.y * rect.height());
             if area.contains(c) {
@@ -718,36 +718,36 @@ impl CurveApp {
         chip(
             &painter,
             area.left_bottom() + egui::vec2(12.0, -12.0),
-            &tf("Pinceau correcteur · zoom ×{0} · {1} point(s)", &[format!("{:.1}", self.zoom), self.spots.len().to_string()]),
+            &tf("Healing brush · zoom ×{0} · {1} spot(s)", &[format!("{:.1}", self.zoom), self.spots.len().to_string()]),
             egui::Align2::LEFT_BOTTOM,
         );
     }
 
-    /// Valide le cadre suggéré à l'import.
+    /// Accepts the frame suggested at import.
     fn apply_suggestion(&mut self) {
         if let Some(r) = self.suggestion.take() {
             self.crop = Some(r);
             self.crop_before = None;
             self.analysis_info.clear();
             self.dirty = true;
-            self.status = t("Recadrage suggéré appliqué. Modifiable avec Recadrer.").to_string();
+            self.status = t("Suggested crop applied. You can still change it with Crop.").to_string();
         }
     }
 
-    /// Ouvre la suggestion dans l'éditeur de cadre pour l'ajuster.
+    /// Opens the suggestion in the frame editor to adjust it.
     fn adjust_suggestion(&mut self) {
         if let Some(r) = self.suggestion.take() {
-            self.enter_crop(); // crop_before = None : Annuler abandonne la suggestion
+            self.enter_crop(); // crop_before = None: Cancel drops the suggestion
             self.crop = Some(r);
         }
     }
 
-    /// Écarte la suggestion : l'image garde son cadre entier.
+    /// Dismisses the suggestion: the image keeps its full frame.
     fn ignore_suggestion(&mut self) {
         self.suggestion = None;
     }
 
-    /// Supprime le recadrage : l'analyse porte à nouveau sur l'image entière.
+    /// Removes the crop: the analysis covers the whole image again.
     fn clear_crop(&mut self) {
         self.crop_suggested = false;
         self.crop = None;
@@ -756,8 +756,8 @@ impl CurveApp {
         self.dirty = true;
     }
 
-    /// Applique une transformation géométrique à l'image source. Le
-    /// recadrage est converti dans la nouvelle orientation.
+    /// Applies a geometric transform to the source image. The
+    /// crop is converted to the new orientation.
     fn transform_full(&mut self, t: Transform) {
         if let Some(full) = &self.full {
             self.full = Some(Arc::new(match t {
@@ -765,7 +765,7 @@ impl CurveApp {
                 Transform::RotateRight => curve_io::rotate_rgb16(full, 1),
                 Transform::Mirror => curve_io::flip_horizontal_rgb16(full),
             }));
-            // le recadrage suit l'image : mêmes pixels, nouvelles coordonnées
+            // the crop follows the image: same pixels, new coordinates
             self.crop = self.crop.map(|c| t.map_rect(c));
             self.crop_before = self.crop_before.map(|c| t.map_rect(c));
             self.suggestion = self.suggestion.map(|c| t.map_rect(c));
@@ -776,7 +776,7 @@ impl CurveApp {
         }
     }
 
-    /// Aperçu immédiat, à la taille de base : il reste rapide quel que soit le zoom.
+    /// Immediate preview at base size: it stays fast whatever the zoom.
     fn refresh_preview(&mut self, ctx: &egui::Context) {
         let Some(full) = self.full.clone() else { return };
         let r = render_preview(&full, &self.render_job(), PREVIEW_EDGE);
@@ -791,7 +791,7 @@ impl CurveApp {
             egui::TextureOptions::default(),
         ));
         self.hist = Some(r.hist);
-        // l'ancienne haute résolution ne correspond plus aux réglages
+        // the old high resolution no longer matches the settings
         self.render_gen += 1;
         self.hires = None;
         self.last_change = std::time::Instant::now();
@@ -800,7 +800,7 @@ impl CurveApp {
 
     fn open_dialog(&mut self) {
         if let Some(paths) = rfd::FileDialog::new()
-            .add_filter(t("Tous les fichiers"), &["*"])
+            .add_filter(t("All files"), &["*"])
             .pick_files()
         {
             for path in paths {
@@ -809,13 +809,13 @@ impl CurveApp {
         }
     }
 
-    /// Ajoute un scan à la file d'ouverture (dialogue ou glisser-déposer).
+    /// Adds a scan to the open queue (dialog or drag-and-drop).
     fn open_path(&mut self, path: PathBuf) {
         self.queue.push_back(path);
         self.start_next();
     }
 
-    /// Lance le chargement du prochain fichier de la file, si rien ne tourne.
+    /// Starts loading the next file in the queue, if nothing is running.
     fn start_next(&mut self) {
         if !self.busy {
             if let Some(path) = self.queue.pop_front() {
@@ -824,14 +824,14 @@ impl CurveApp {
         }
     }
 
-    /// Charge un scan dans un thread de fond.
+    /// Loads a scan in a background thread.
     fn start_load(&mut self, path: PathBuf) {
         if self.busy {
             return;
         }
         self.busy = true;
-        self.status = t("Chargement…").to_string();
-        curve_io::log(&format!("open : {}", path.display()));
+        self.status = t("Loading…").to_string();
+        curve_io::log(&format!("open: {}", path.display()));
         let tx = self.tx.clone();
         let is_raw = std::path::Path::new(&path)
             .extension()
@@ -841,24 +841,24 @@ impl CurveApp {
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
             let result = if is_raw {
-                // décodage RAW isolé : un sous-process ne peut ni bloquer ni tuer la GUI
+                // isolated RAW decoding: a subprocess can neither block nor kill the GUI
                 std::panic::catch_unwind(|| decode_raw_via_subprocess(&path))
             } else {
                 std::panic::catch_unwind(|| curve_io::load_rgb16(&path).map_err(|e| format!("{e}")))
             };
             let load_secs = t0.elapsed().as_secs_f32();
             curve_io::log(&format!(
-                "load fin ({load_secs:.1}s) : {}",
+                "load done ({load_secs:.1}s): {}",
                 match &result {
                     Ok(Ok(f)) => format!("OK {}x{}", f.w, f.h),
-                    Ok(Err(e)) => format!("erreur : {e}"),
+                    Ok(Err(e)) => format!("error: {e}"),
                     Err(_) => "PANIC".into(),
                 }
             ));
             let outcome = match result {
                 Ok(Ok(full)) => Ok(full),
-                Ok(Err(e)) => Err(tf("Chargement ({0}s) : {1}", &[format!("{load_secs:.1}"), e.to_string()])),
-                Err(_) => Err(tf("Crash du décodeur ({0}s) : erreur inconnue", &[format!("{load_secs:.1}")])),
+                Ok(Err(e)) => Err(tf("Loading ({0}s): {1}", &[format!("{load_secs:.1}"), e.to_string()])),
+                Err(_) => Err(tf("Decoder crashed ({0}s): unknown error", &[format!("{load_secs:.1}")])),
             };
             match outcome {
                 Ok(full) => {
@@ -871,7 +871,7 @@ impl CurveApp {
         });
     }
 
-    /// Génère un JPG depuis le négatif converti ; il s'ouvre ensuite en Retouche.
+    /// Generates a JPG from the converted negative; it then opens in Retouch.
     fn generate_jpg(&mut self) {
         if self.busy || self.full.is_none() || self.is_positive() {
             return;
@@ -879,7 +879,7 @@ impl CurveApp {
         let Some(doc) = self.docs.get(self.current) else { return };
         let origin = doc.path.clone();
         let stem = origin.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
-        // le JPG reste dans le dossier temporaire de l'app, nettoyé à chaque démarrage
+        // the JPG stays in the app's temp folder, cleaned at every startup
         let dir = generated_dir();
         let _ = std::fs::create_dir_all(&dir);
         let stamp = std::time::SystemTime::now()
@@ -890,18 +890,18 @@ impl CurveApp {
         let opts = self.params();
         let film = self.film();
         let tone = self.tone;
-        let full = self.full.clone().expect("full présent (garde ci-dessus)");
+        let full = self.full.clone().expect("full is present (guard above)");
         let crop = self.crop.map(|c| curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y });
         self.busy = true;
-        self.status = t("Préparation de l'image à retoucher…").to_string();
+        self.status = t("Preparing the image for retouching…").to_string();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(|| export_sync(&full, crop, opts, film, tone, &Retouch::default(), &path))
-                .unwrap_or_else(|_| Err(t("crash pendant la génération").into()));
-            curve_io::log(&format!("jpg : {:?}", result.as_ref().map(|_| "OK")));
+                .unwrap_or_else(|_| Err(t("crashed while preparing the image").into()));
+            curve_io::log(&format!("jpg: {:?}", result.as_ref().map(|_| "OK")));
             let _ = tx.send(match result {
                 Ok(()) => JobResult::Generated { path, origin },
-                Err(e) => JobResult::Msg { ok: false, text: tf("Préparation de l'image : {0}", &[e.to_string()]) },
+                Err(e) => JobResult::Msg { ok: false, text: tf("Preparing the image: {0}", &[e.to_string()]) },
             });
         });
     }
@@ -913,9 +913,9 @@ impl CurveApp {
         let positive = self.is_positive();
         let mut dialog = rfd::FileDialog::new();
         dialog = if positive {
-            dialog.set_file_name("retouche.jpg").add_filter("JPEG", &["jpg", "jpeg"]).add_filter("TIFF", &["tif", "tiff"])
+            dialog.set_file_name("retouched.jpg").add_filter("JPEG", &["jpg", "jpeg"]).add_filter("TIFF", &["tif", "tiff"])
         } else {
-            dialog.set_file_name("positif.tif").add_filter("TIFF", &["tif", "tiff"])
+            dialog.set_file_name("positive.tif").add_filter("TIFF", &["tif", "tiff"])
         };
         if let Some(path) = dialog.save_file() {
             let opts = self.params();
@@ -923,10 +923,10 @@ impl CurveApp {
             let tone = self.tone;
             let retouch = self.retouch.clone();
             let spots = self.spots.clone();
-            let full = self.full.clone().expect("full présent (garde ci-dessus)");
+            let full = self.full.clone().expect("full is present (guard above)");
             let crop = self.crop.map(|c| curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y });
             self.busy = true;
-            self.status = t("Export plein format en cours…").to_string();
+            self.status = t("Exporting at full size…").to_string();
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 let result = std::panic::catch_unwind(|| {
@@ -936,13 +936,13 @@ impl CurveApp {
                         export_sync(&full, crop, opts, film, tone, &Retouch::default(), &path)
                     }
                 })
-                    .unwrap_or_else(|_| Err(t("crash pendant l'export").into()));
-                curve_io::log(&format!("export : {:?}", result.as_ref().map(|_| "OK")));
+                    .unwrap_or_else(|_| Err(t("crashed during export").into()));
+                curve_io::log(&format!("export: {:?}", result.as_ref().map(|_| "OK")));
                 let _ = tx.send(JobResult::Msg {
                     ok: result.is_ok(),
                     text: match result {
-                        Ok(()) => tf("Export terminé : {0}", &[path.display().to_string()]),
-                        Err(e) => tf("Export : {0}", &[e.to_string()]),
+                        Ok(()) => tf("Export done: {0}", &[path.display().to_string()]),
+                        Err(e) => tf("Export: {0}", &[e.to_string()]),
                     },
                 });
             });
@@ -954,10 +954,10 @@ impl CurveApp {
             return;
         }
         let opts = self.params();
-        let full = self.full.clone().expect("full présent (garde ci-dessus)");
+        let full = self.full.clone().expect("full is present (guard above)");
         let crop = self.crop.map(|c| curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y });
         self.busy = true;
-        self.status = t("Analyse pleine résolution en cours…").to_string();
+        self.status = t("Full-resolution analysis running…").to_string();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
@@ -979,11 +979,11 @@ impl CurveApp {
             match result {
                 Ok((dmin, dmax, w, h)) => {
                     let _ = tx.send(JobResult::Analyzed {
-                        text: tf("Analyse {0}×{1} — dmin=[{2}] dmax=[{3}]", &[w.to_string(), h.to_string(), dmin.to_string(), dmax.to_string()]),
+                        text: tf("Analysis {0}×{1} — dmin=[{2}] dmax=[{3}]", &[w.to_string(), h.to_string(), dmin.to_string(), dmax.to_string()]),
                     });
                 }
                 Err(_) => {
-                    let _ = tx.send(JobResult::Msg { ok: false, text: tf("Analyse : crash ({0}s)", &[format!("{secs:.1}")]) });
+                    let _ = tx.send(JobResult::Msg { ok: false, text: tf("Analysis: crash ({0}s)", &[format!("{secs:.1}")]) });
                 }
             }
         });
@@ -994,7 +994,7 @@ impl CurveApp {
     // ---------------------------------------------------------------------
 
     // ---------------------------------------------------------------------
-    // Session : réglages par image, pellicule
+    // Session: per-image settings, filmstrip
     // ---------------------------------------------------------------------
 
     fn settings(&self) -> Settings {
@@ -1037,7 +1037,7 @@ impl CurveApp {
         self.dirty = true;
     }
 
-    /// Range l'état courant (image, recadrage, réglages) dans sa fiche.
+    /// Stores the current state (image, crop, settings) in its record.
     fn save_current(&mut self) {
         let settings = self.settings();
         let (crop, full) = (self.crop, self.full.clone());
@@ -1065,7 +1065,7 @@ impl CurveApp {
         self.reset_spot_view();
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;
-        self.tab = if self.docs[i].origin.is_some() { Tab::Retouche } else { Tab::Conversion };
+        self.tab = if self.docs[i].origin.is_some() { Tab::Retouch } else { Tab::Conversion };
         self.suggestion = suggestion;
         self.full = Some(full);
         self.crop = crop;
@@ -1107,7 +1107,7 @@ impl CurveApp {
             self.crop = None;
             self.crop_mode = false;
             self.current = 0;
-            self.status = t("Aucun fichier ouvert.").to_string();
+            self.status = t("No file open.").to_string();
         } else if i < self.current {
             self.current -= 1;
         } else if i == self.current {
@@ -1116,29 +1116,29 @@ impl CurveApp {
         }
     }
 
-    /// Index de l'image positive générée depuis le négatif `i`.
+    /// Index of the positive image generated from negative `i`.
     fn positive_of(&self, i: usize) -> Option<usize> {
         let path = &self.docs.get(i)?.path;
         self.docs.iter().position(|d| d.origin.as_ref() == Some(path))
     }
 
-    /// Index du négatif d'où vient l'image positive `i`.
+    /// Index of the negative the positive image `i` comes from.
     fn origin_of(&self, i: usize) -> Option<usize> {
         let origin = self.docs.get(i)?.origin.as_ref()?;
         self.docs.iter().position(|d| &d.path == origin)
     }
 
-    /// Un clic sur un onglet : bascule vers l'image du bon type.
+    /// A click on a tab: switches to the image of the right type.
     fn request_tab(&mut self, wanted: Tab) {
         let cur = self.current;
         match wanted {
-            Tab::Retouche => {
+            Tab::Retouch => {
                 if self.is_positive() {
-                    self.tab = Tab::Retouche;
+                    self.tab = Tab::Retouch;
                 } else if let Some(i) = self.positive_of(cur) {
                     self.switch_to(i);
                 } else {
-                    self.tab = Tab::Retouche; // affiche l'invitation à générer le JPG
+                    self.tab = Tab::Retouch; // shows the prompt to generate the JPG
                 }
             }
             Tab::Conversion => {
@@ -1157,17 +1157,17 @@ impl CurveApp {
 
     fn copy_settings(&mut self) {
         self.clipboard = Some(self.settings());
-        self.status = t("Réglages copiés.").to_string();
+        self.status = t("Settings copied.").to_string();
     }
 
     fn paste_settings(&mut self) {
         if let Some(s) = self.clipboard.clone() {
             self.apply_settings(&s);
-            self.status = t("Réglages collés.").to_string();
+            self.status = t("Settings pasted.").to_string();
         }
     }
 
-    /// Applique les réglages de l'image courante à toutes les autres.
+    /// Applies the current image's settings to all the others.
     fn sync_settings(&mut self) {
         let positive = self.is_positive();
         let s = self.settings();
@@ -1178,7 +1178,7 @@ impl CurveApp {
                 n += 1;
             }
         }
-        self.status = tf("Réglages synchronisés sur {0} autre(s) image(s).", &[n.to_string()]);
+        self.status = tf("Settings synced to {0} other image(s).", &[n.to_string()]);
     }
 
     fn reset_all(&mut self) {
@@ -1195,23 +1195,23 @@ impl CurveApp {
                     if let (Some(dir), Some(file)) = (presets_dir(), path.file_name()) {
                         let _ = std::fs::create_dir_all(&dir);
                         let dest = dir.join(file);
-                        // ne jamais copier un fichier sur lui-même (troncature)
+                        // never copy a file onto itself (truncation)
                         if dest != path && std::fs::copy(&path, &dest).is_ok() {
                             p.path = dest;
                         }
                     }
                     if !p.ignored.is_empty() {
-                        notes.push(tf("« {0} » : non pris en charge : {1}", &[p.name.clone(), p.ignored.iter().map(|x| t(x)).collect::<Vec<_>>().join(", ")]));
+                        notes.push(tf("“{0}”: not supported: {1}", &[p.name.clone(), p.ignored.iter().map(|x| t(x)).collect::<Vec<_>>().join(", ")]));
                     }
                     self.presets.retain(|q| q.name != p.name);
                     self.presets.push(p);
                     ok += 1;
                 }
-                Err(e) => notes.push(format!("⚠ {} : {e}", path.display())),
+                Err(e) => notes.push(format!("⚠ {}: {}", path.display(), t(&e))),
             }
         }
         self.presets.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        self.preset_notice = tf("{0} preset(s) importé(s). {1}", &[ok.to_string(), notes.join(" · ")]).trim().to_string();
+        self.preset_notice = tf("{0} preset(s) imported. {1}", &[ok.to_string(), notes.join(" · ")]).trim().to_string();
     }
 
     // ---------------------------------------------------------------------
@@ -1265,7 +1265,7 @@ impl CurveApp {
                 self.open_path(path);
             }
         }
-        // voile « déposer pour ouvrir » pendant un glisser
+        // "drop to open" veil while dragging
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let screen = ctx.screen_rect();
             let painter =
@@ -1275,7 +1275,7 @@ impl CurveApp {
             painter.text(
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
-                t("Déposer les scans pour les ouvrir"),
+                t("Drop scans to open them"),
                 egui::FontId::proportional(24.0),
                 egui::Color32::WHITE,
             );
@@ -1292,8 +1292,8 @@ impl CurveApp {
                 ui.label(egui::RichText::new(t("Curve")).size(17.0).strong().color(TEXT));
                 ui.add_space(8.0);
                 if ui
-                    .button(t("Ouvrir…"))
-                    .on_hover_text(t("Ouvrir des scans (Ctrl+O) — ou glissez des fichiers dans la fenêtre"))
+                    .button(t("Open…"))
+                    .on_hover_text(t("Open scans (Ctrl+O), or drag files into the window"))
                     .clicked()
                 {
                     self.open_dialog();
@@ -1301,30 +1301,30 @@ impl CurveApp {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let can = self.full.is_some() && !self.busy && !self.crop_mode;
-                    // une seule action principale, selon l'étape en cours
+                    // a single primary action, depending on the current step
                     if self.is_positive() {
-                        let btn = egui::Button::new(egui::RichText::new(t("Exporter")).strong().color(TEXT))
+                        let btn = egui::Button::new(egui::RichText::new(t("Export")).strong().color(TEXT))
                             .fill(CONTROL)
                             .stroke(egui::Stroke::new(1.0, BORDER_STRONG));
-                        if ui.add_enabled(can, btn).on_hover_text(t("Exporter en TIFF ou JPEG (Ctrl+E)")).clicked() {
+                        if ui.add_enabled(can, btn).on_hover_text(t("Export as TIFF or JPEG (Ctrl+E)")).clicked() {
                             self.export_dialog();
                         }
                     } else {
-                        let btn = egui::Button::new(egui::RichText::new(t("Passer à la retouche  ›")).strong().color(TEXT))
+                        let btn = egui::Button::new(egui::RichText::new(t("Go to retouching  ›")).strong().color(TEXT))
                             .fill(CONTROL)
                             .stroke(egui::Stroke::new(1.0, BORDER_STRONG));
                         if ui
                             .add_enabled(can, btn)
-                            .on_hover_text(t("Valide la conversion et ouvre l'image positive dans Retoucher (le négatif reste inchangé)"))
+                            .on_hover_text(t("Confirms the conversion and opens the positive image in Retouch (the negative is left untouched)"))
                             .clicked()
                         {
                             self.generate_jpg();
                         }
                     }
-                    if ui.button(t("Presets…")).on_hover_text(t("Ajouter ou retirer des presets de retouche")).clicked() {
+                    if ui.button(t("Presets…")).on_hover_text(t("Add or remove retouching presets")).clicked() {
                         self.show_presets = !self.show_presets;
                     }
-                    // langue de l'interface
+                    // interface language
                     let before = i18n::lang();
                     egui::ComboBox::from_id_salt("lang")
                         .width(92.0)
@@ -1337,12 +1337,12 @@ impl CurveApp {
                             }
                         })
                         .response
-                        .on_hover_text(t("Langue"));
+                        .on_hover_text(t("Language"));
                     if i18n::lang() != before {
                         i18n::save_pref();
                     }
 
-                    // fil d'étapes : Recadrer → Convertir → Retoucher → Exporter
+                    // step trail: Crop → Convert → Retouch → Export
                     ui.add_space(12.0);
                     let loaded = self.full.is_some();
                     let on_positive = self.is_positive();
@@ -1353,19 +1353,19 @@ impl CurveApp {
                             .color(if active { TEXT } else { MUTED });
                         ui.add_enabled(loaded, egui::Label::new(text).sense(egui::Sense::click()))
                     };
-                    if step(ui, 4, "Exporter", on_positive).clicked() && can {
+                    if step(ui, 4, "Export", on_positive).clicked() && can {
                         self.export_dialog();
                     }
                     ui.label(egui::RichText::new(t("›")).color(MUTED));
-                    if step(ui, 3, "Retoucher", self.tab == Tab::Retouche).clicked() {
-                        self.request_tab(Tab::Retouche);
+                    if step(ui, 3, "Retouch", self.tab == Tab::Retouch).clicked() {
+                        self.request_tab(Tab::Retouch);
                     }
                     ui.label(egui::RichText::new(t("›")).color(MUTED));
-                    if step(ui, 2, "Convertir", self.tab == Tab::Conversion).clicked() {
+                    if step(ui, 2, "Convert", self.tab == Tab::Conversion).clicked() {
                         self.request_tab(Tab::Conversion);
                     }
                     ui.label(egui::RichText::new(t("›")).color(MUTED));
-                    if step(ui, 1, "Recadrer", self.crop_mode).clicked() && loaded && !self.crop_mode && !on_positive {
+                    if step(ui, 1, "Crop", self.crop_mode).clicked() && loaded && !self.crop_mode && !on_positive {
                         self.enter_crop();
                     }
                 });
@@ -1373,8 +1373,8 @@ impl CurveApp {
         });
     }
 
-    /// Fenêtre de gestion des presets : ajout et retrait. Le choix du preset
-    /// se fait dans l'onglet Retouche.
+    /// Preset management window: adding and removing. The preset is
+    /// chosen in the Retouch tab.
     fn presets_window(&mut self, ctx: &egui::Context) {
         if !self.show_presets {
             return;
@@ -1390,26 +1390,26 @@ impl CurveApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                if ui.button(t("Ajouter des presets (.xmp, .lrtemplate)…")).clicked() {
+                if ui.button(t("Add presets (.xmp, .lrtemplate)…")).clicked() {
                     import = true;
                 }
                 ui.add_space(4.0);
                 if self.presets.is_empty() {
-                    ui.label(egui::RichText::new(t("Aucun preset pour l'instant.")).color(MUTED));
+                    ui.label(egui::RichText::new(t("No presets yet.")).color(MUTED));
                 }
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (i, p) in self.presets.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.label(p.name.as_str());
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button(t("Retirer")).clicked() {
+                                if ui.small_button(t("Remove")).clicked() {
                                     remove = Some(i);
                                 }
                             });
                         });
                         if !p.ignored.is_empty() {
                             ui.label(
-                                egui::RichText::new(format!("Non pris en charge : {}", p.ignored.join(", ")))
+                                egui::RichText::new(tf("Not supported: {0}", &[p.ignored.iter().map(|x| t(x)).collect::<Vec<_>>().join(", ")]))
                                     .small()
                                     .color(MUTED),
                             );
@@ -1421,7 +1421,7 @@ impl CurveApp {
                     ui.label(egui::RichText::new(&self.preset_notice).small().color(MUTED));
                 }
                 ui.label(
-                    egui::RichText::new(t("Le preset se choisit ensuite dans l'onglet Retouche.")).small().color(MUTED),
+                    egui::RichText::new(t("You then pick the preset in the Retouch tab.")).small().color(MUTED),
                 );
             });
         if import {
@@ -1432,7 +1432,7 @@ impl CurveApp {
         if let Some(i) = remove {
             let p = self.presets.remove(i);
             let _ = std::fs::remove_file(&p.path);
-            // les images qui l'utilisaient gardent leurs réglages, sans preset attitré
+            // images that used it keep their settings, with no assigned preset
             if self.preset_sel.as_deref() == Some(p.name.as_str()) {
                 self.preset_sel = None;
             }
@@ -1447,7 +1447,7 @@ impl CurveApp {
         }
     }
 
-    /// Choisit un preset (ou aucun) pour l'image courante.
+    /// Chooses a preset (or none) for the current image.
     fn select_preset(&mut self, name: Option<String>) {
         self.retouch = match &name {
             Some(n) => self.presets.iter().find(|p| &p.name == n).map(|p| p.retouch.clone()).unwrap_or_default(),
@@ -1462,10 +1462,10 @@ impl CurveApp {
             .inner_margin(egui::Margin::symmetric(14.0, 5.0))
             .stroke(egui::Stroke::new(1.0, BORDER));
         egui::TopBottomPanel::bottom("status").frame(frame).show(ctx, |ui| {
-            // la droite d'abord : le message de gauche prend la place restante et se tronque
+            // the right side first: the left message takes the remaining space and is truncated
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.queue.is_empty() {
-                    ui.label(egui::RichText::new(tf("{0} en attente", &[self.queue.len().to_string()])).small().color(MUTED));
+                    ui.label(egui::RichText::new(tf("{0} queued", &[self.queue.len().to_string()])).small().color(MUTED));
                 }
                 if !self.analysis_info.is_empty() {
                     ui.label(egui::RichText::new(&self.analysis_info).small().monospace().color(MUTED));
@@ -1483,7 +1483,7 @@ impl CurveApp {
     }
 
     fn right_panel(&mut self, ctx: &egui::Context) {
-        // snapshot avant édition (les tuples de plus de 12 éléments ne se comparent pas)
+        // snapshot before editing (tuples of more than 12 elements can't be compared)
         let before = self.settings();
 
         let frame = egui::Frame::none()
@@ -1501,23 +1501,23 @@ impl CurveApp {
                     ui.columns(4, |cols| {
                         let h = 28.0;
                         let w = cols[0].available_width();
-                        if cols[0].add_enabled(has_img, egui::Button::new(egui::RichText::new(t("COPIER")).small()).min_size(egui::vec2(w, h))).clicked() {
+                        if cols[0].add_enabled(has_img, egui::Button::new(egui::RichText::new(t("COPY")).small()).min_size(egui::vec2(w, h))).clicked() {
                             self.copy_settings();
                         }
                         if cols[1]
-                            .add_enabled(has_img && self.clipboard.is_some(), egui::Button::new(egui::RichText::new(t("COLLER")).small()).min_size(egui::vec2(w, h)))
+                            .add_enabled(has_img && self.clipboard.is_some(), egui::Button::new(egui::RichText::new(t("PASTE")).small()).min_size(egui::vec2(w, h)))
                             .clicked()
                         {
                             self.paste_settings();
                         }
                         if cols[2]
                             .add_enabled(self.docs.len() > 1, egui::Button::new(egui::RichText::new(t("SYNC")).small()).min_size(egui::vec2(w, h)))
-                            .on_hover_text(t("Applique les réglages de cette image à toutes les autres"))
+                            .on_hover_text(t("Apply this image's settings to all the others"))
                             .clicked()
                         {
                             self.sync_settings();
                         }
-                        if cols[3].add_enabled(has_img, egui::Button::new(egui::RichText::new(t("RÉINIT.")).small()).min_size(egui::vec2(w, h))).clicked() {
+                        if cols[3].add_enabled(has_img, egui::Button::new(egui::RichText::new(t("RESET")).small()).min_size(egui::vec2(w, h))).clicked() {
                             self.reset_all();
                         }
                     });
@@ -1527,18 +1527,18 @@ impl CurveApp {
                 let positive = self.is_positive();
                 match (self.tab, positive) {
                     (Tab::Conversion, false) => self.conversion_sections(ui),
-                    (Tab::Retouche, true) => self.retouche_sections(ui),
-                    (Tab::Retouche, false) => self.retouche_locked(ui),
+                    (Tab::Retouch, true) => self.retouch_sections(ui),
+                    (Tab::Retouch, false) => self.retouch_locked(ui),
                     (Tab::Conversion, true) => {
                         ui.add_space(10.0);
                         ui.label(
                             egui::RichText::new(
-                                t("Cette image est déjà un positif : les réglages de conversion sont dans le négatif d'origine."),
+                                t("This image is already a positive: the conversion settings live in the original negative."),
                             )
                             .color(MUTED),
                         );
                         if self.origin_of(self.current).is_none() {
-                            ui.label(egui::RichText::new(t("Le négatif d'origine n'est pas ouvert.")).small().color(MUTED));
+                            ui.label(egui::RichText::new(t("The original negative is not open.")).small().color(MUTED));
                         }
                     }
                 }
@@ -1552,78 +1552,78 @@ impl CurveApp {
 
     fn conversion_sections(&mut self, ui: &mut egui::Ui) {
         section(ui, "Film", true, |ui| {
-            row(ui, "Type de film", |ui| {
+            row(ui, "Film type", |ui| {
                 segmented(
                     ui,
                     &mut self.color_model,
                     &[
-                        (ColorModel::Negative, "Couleur"),
-                        (ColorModel::NegativeBW, "N&B"),
-                        (ColorModel::Slide, "Diapo"),
+                        (ColorModel::Negative, "Color"),
+                        (ColorModel::NegativeBW, "B&W"),
+                        (ColorModel::Slide, "Slide"),
                     ],
                 );
             });
-            let mut films: Vec<(&'static str, &str)> = vec![("none", "Neutre")];
+            let mut films: Vec<(&'static str, &str)> = vec![("none", "Neutral")];
             films.extend(FILM_PROFILES.iter().map(|p| (p.id, p.display)));
-            row(ui, "Rendu du film", |ui| combo(ui, "film", &mut self.film_id, &films));
+            row(ui, "Film look", |ui| combo(ui, "film", &mut self.film_id, &films));
             row(ui, "Conversion", |ui| {
                 segmented(
                     ui,
                     &mut self.inversion,
-                    &[(InversionMode::Density, "Précise"), (InversionMode::Linear, "Simple")],
+                    &[(InversionMode::Density, "Accurate"), (InversionMode::Linear, "Simple")],
                 );
             });
         });
 
-        section(ui, "Couleur", true, |ui| {
+        section(ui, "Color", true, |ui| {
             nlp_slider(ui, "Saturation", &mut self.color_sep, 1.0..=2.5, 1.1, 2, false)
-                .on_hover_text(t("Intensité des couleurs retrouvées dans le négatif"));
-            row(ui, "Balance blancs", |ui| {
+                .on_hover_text(t("Strength of the colors recovered from the negative"));
+            row(ui, "White balance", |ui| {
                 combo(
                     ui,
                     "wb",
                     &mut self.wb_mode,
                     &[
-                        (WBMode::None, "Aucune"),
-                        (WBMode::Dynamic, "Sur les blancs"),
-                        (WBMode::Midtone, "Sur les tons moyens"),
-                        (WBMode::Shadow, "Sur les ombres"),
-                        (WBMode::Highlight, "Sur les hautes lumières"),
+                        (WBMode::None, "Off"),
+                        (WBMode::Dynamic, "On whites"),
+                        (WBMode::Midtone, "On midtones"),
+                        (WBMode::Shadow, "On shadows"),
+                        (WBMode::Highlight, "On highlights"),
                     ],
                 );
             });
         });
 
-        section(ui, "Lumière et contraste", true, |ui| {
-            // curseur de contraste : plus haut = plus contrasté (le gamma du film varie en sens inverse)
+        section(ui, "Light and contrast", true, |ui| {
+            // contrast slider: higher = more contrast (the film gamma varies the other way)
             let mut contrast = 0.6 / self.film_gamma.max(0.05);
-            if nlp_slider(ui, "Contraste", &mut contrast, 0.5..=2.0, 1.0, 2, false)
-                .on_hover_text(t("Contraste général de l'image convertie"))
+            if nlp_slider(ui, "Contrast", &mut contrast, 0.5..=2.0, 1.0, 2, false)
+                .on_hover_text(t("Overall contrast of the converted image"))
                 .changed()
             {
                 self.film_gamma = 0.6 / contrast.max(0.05);
             }
-            row(ui, "Style de tirage", |ui| {
+            row(ui, "Print style", |ui| {
                 combo(
                     ui,
                     "tone",
                     &mut self.tone,
                     &[
-                        (TonePreset::Print, "Tirage papier"),
-                        (TonePreset::Soft, "Doux"),
-                        (TonePreset::Cinematic, "Cinéma"),
-                        (TonePreset::Deep, "Profond"),
-                        (TonePreset::Linear, "Neutre"),
+                        (TonePreset::Print, "Paper print"),
+                        (TonePreset::Soft, "Soft"),
+                        (TonePreset::Cinematic, "Cinema"),
+                        (TonePreset::Deep, "Deep"),
+                        (TonePreset::Linear, "Neutral"),
                     ],
                 );
             });
-            row(ui, "Luminosité auto", |ui| {
-                ui.checkbox(&mut self.auto_tone, t("équilibrer l'image"));
+            row(ui, "Auto brightness", |ui| {
+                ui.checkbox(&mut self.auto_tone, t("balance the image"));
             });
-            nlp_slider(ui, "Point noir", &mut self.white_q, 0.80..=0.999, 0.99, 3, false)
-                .on_hover_text(t("Niveau pris comme noir quand les bords du film ne sont pas visibles"));
-            nlp_slider(ui, "Point blanc", &mut self.black_q, 0.0002..=0.05, 0.002, 4, true)
-                .on_hover_text(t("Part des pixels les plus clairs qu'on laisse saturer en blanc"));
+            nlp_slider(ui, "Black point", &mut self.white_q, 0.80..=0.999, 0.99, 3, false)
+                .on_hover_text(t("Level treated as black when the film edges are not visible"));
+            nlp_slider(ui, "White point", &mut self.black_q, 0.0002..=0.05, 0.002, 4, true)
+                .on_hover_text(t("Share of the brightest pixels allowed to clip to white"));
             ui.add_space(4.0);
             curve_plot(ui, &compose_luts(self.film(), self.tone));
         });
@@ -1633,7 +1633,7 @@ impl CurveApp {
                 .iter()
                 .map(|p| {
                     let label = match p.id {
-                        "generic" => "Appareil photo / standard",
+                        "generic" => "Camera / standard",
                         "pakon" => "Pakon",
                         "flextight" => "Flextight",
                         "epson" => "Epson",
@@ -1642,33 +1642,33 @@ impl CurveApp {
                     (p.id, label)
                 })
                 .collect();
-            row(ui, "Type de scan", |ui| combo(ui, "preset", &mut self.preset_id, &presets));
+            row(ui, "Scan type", |ui| combo(ui, "preset", &mut self.preset_id, &presets));
             if self.last_preset_id != self.preset_id {
                 self.last_preset_id = self.preset_id;
                 self.gamma_in =
                     SCANNER_PRESETS.iter().find(|p| p.id == self.preset_id).map(|p| p.gamma_in).unwrap_or(1.0);
             }
-            nlp_slider(ui, "Gamma du scan", &mut self.gamma_in, 0.2..=3.0, 1.0, 2, false)
-                .on_hover_text(t("Correction du scanner ; réglée par le type de scan"));
-            row(ui, "Bords du film", |ui| {
-                ui.checkbox(&mut self.detect_border, t("les utiliser comme référence"));
+            nlp_slider(ui, "Scan gamma", &mut self.gamma_in, 0.2..=3.0, 1.0, 2, false)
+                .on_hover_text(t("Scanner correction; set by the scan type"));
+            row(ui, "Film edges", |ui| {
+                ui.checkbox(&mut self.detect_border, t("use them as a reference"));
             });
         });
     }
 
-    /// Onglet Retouche affiché sur un négatif : la retouche porte sur une image positive.
-    fn retouche_locked(&mut self, ui: &mut egui::Ui) {
+    /// Retouch tab shown on a negative: retouching applies to a positive image.
+    fn retouch_locked(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
-        ui.label(egui::RichText::new(t("La retouche s'applique à une image, pas au fichier RAW.")).color(TEXT));
+        ui.label(egui::RichText::new(t("Retouching works on an image, not on the RAW file.")).color(TEXT));
         ui.add_space(4.0);
         ui.label(
-            egui::RichText::new(t(t("Réglez d'abord la conversion (étape 2), puis passez à la retouche : l'image positive s'ouvre ici, avec le pinceau correcteur (poussières) et tous les réglages de retouche.")))
+            egui::RichText::new(t(t("First set up the conversion (step 2), then go to retouching: the positive image opens here, with the healing brush (dust) and all the retouching controls.")))
                 .small()
                 .color(MUTED),
         );
         ui.add_space(10.0);
         let w = ui.available_width();
-        let gen = egui::Button::new(egui::RichText::new(t("PASSER À LA RETOUCHE  ›")).strong().color(TEXT))
+        let gen = egui::Button::new(egui::RichText::new(t("GO TO RETOUCHING  ›")).strong().color(TEXT))
             .fill(ACCENT_DIM)
             .stroke(egui::Stroke::new(1.0, BORDER_STRONG))
             .min_size(egui::vec2(w, 32.0));
@@ -1677,17 +1677,17 @@ impl CurveApp {
         }
     }
 
-    fn retouche_sections(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Pinceau correcteur", true, |ui| {
+    fn retouch_sections(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Healing brush", true, |ui| {
             let w = ui.available_width();
-            let label = if self.spot_mode { t("TERMINER") } else { t("ACTIVER LE PINCEAU") };
+            let label = if self.spot_mode { t("DONE") } else { t("ENABLE BRUSH") };
             let mut btn = egui::Button::new(egui::RichText::new(label).strong().color(TEXT))
                 .stroke(egui::Stroke::new(1.0, BORDER_STRONG))
                 .min_size(egui::vec2(w, 30.0));
             btn = btn.fill(if self.spot_mode { ACCENT_DIM } else { CONTROL });
             if ui
                 .add_enabled(!self.crop_mode && !self.busy, btn)
-                .on_hover_text(t("Corrige les poussières : un clic par point, clic droit pour retirer"))
+                .on_hover_text(t("Fixes dust: one click per spot, right-click to remove"))
                 .clicked()
             {
                 if self.spot_mode {
@@ -1697,27 +1697,27 @@ impl CurveApp {
                 }
             }
             if self.spot_mode {
-                nlp_slider(ui, "Taille", &mut self.brush, 3.0..=60.0, 12.0, 0, false);
+                nlp_slider(ui, "Size", &mut self.brush, 3.0..=60.0, 12.0, 0, false);
                 ui.horizontal(|ui| {
-                    if ui.small_button(t("Annuler le dernier")).clicked() {
+                    if ui.small_button(t("Undo last")).clicked() {
                         self.undo_spot();
                     }
-                    if ui.small_button(t("Tout effacer")).clicked() {
+                    if ui.small_button(t("Clear all")).clicked() {
                         self.clear_spots();
                     }
                 });
                 ui.label(
-                    egui::RichText::new(t("Clic : corriger · clic droit : retirer · molette : zoom · glisser : déplacer"))
+                    egui::RichText::new(t("Click: fix · right-click: remove · wheel: zoom · drag: pan"))
                         .small()
                         .color(MUTED),
                 );
             } else {
                 ui.label(
-                    egui::RichText::new(t("Zoomez, puis cliquez sur une poussière pour la corriger.")).small().color(MUTED),
+                    egui::RichText::new(t("Zoom in, then click a dust spot to fix it.")).small().color(MUTED),
                 );
             }
             if !self.spots.is_empty() {
-                ui.label(egui::RichText::new(tf("{0} point(s) corrigé(s)", &[self.spots.len().to_string()])).small().color(MUTED));
+                ui.label(egui::RichText::new(tf("{0} spot(s) fixed", &[self.spots.len().to_string()])).small().color(MUTED));
             }
         });
 
@@ -1728,9 +1728,9 @@ impl CurveApp {
                 None => false,
             };
             let label = match &current {
-                Some(n) if modified => tf("{0} (modifié)", &[n.clone()]),
+                Some(n) if modified => tf("{0} (modified)", &[n.clone()]),
                 Some(n) => n.clone(),
-                None => t("Aucun").to_string(),
+                None => t("None").to_string(),
             };
             let mut choice: Option<Option<String>> = None;
             row(ui, "Preset", |ui| {
@@ -1738,7 +1738,7 @@ impl CurveApp {
                     .width((ui.available_width() - 8.0).max(80.0))
                     .selected_text(label)
                     .show_ui(ui, |ui| {
-                        if ui.selectable_label(current.is_none(), t("Aucun")).clicked() {
+                        if ui.selectable_label(current.is_none(), t("None")).clicked() {
                             choice = Some(None);
                         }
                         for p in &self.presets {
@@ -1753,35 +1753,35 @@ impl CurveApp {
             }
             if self.presets.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(t("Aucun preset ajouté.")).small().color(MUTED));
-                    if ui.small_button(t("Ajouter…")).clicked() {
+                    ui.label(egui::RichText::new(t("No preset added.")).small().color(MUTED));
+                    if ui.small_button(t("Add…")).clicked() {
                         self.show_presets = true;
                     }
                 });
             }
         });
 
-        section(ui, "Lumière", true, |ui| {
-            adjust(ui, "Exposition", &mut self.retouch.exposure, -4.0..=4.0, 2);
-            adjust(ui, "Contraste", &mut self.retouch.contrast, -100.0..=100.0, 0);
-            adjust(ui, "Hautes lumières", &mut self.retouch.highlights, -100.0..=100.0, 0);
-            adjust(ui, "Ombres", &mut self.retouch.shadows, -100.0..=100.0, 0);
-            adjust(ui, "Blancs", &mut self.retouch.whites, -100.0..=100.0, 0);
-            adjust(ui, "Noirs", &mut self.retouch.blacks, -100.0..=100.0, 0);
+        section(ui, "Light", true, |ui| {
+            adjust(ui, "Exposure", &mut self.retouch.exposure, -4.0..=4.0, 2);
+            adjust(ui, "Contrast", &mut self.retouch.contrast, -100.0..=100.0, 0);
+            adjust(ui, "Highlights", &mut self.retouch.highlights, -100.0..=100.0, 0);
+            adjust(ui, "Shadows", &mut self.retouch.shadows, -100.0..=100.0, 0);
+            adjust(ui, "Whites", &mut self.retouch.whites, -100.0..=100.0, 0);
+            adjust(ui, "Blacks", &mut self.retouch.blacks, -100.0..=100.0, 0);
         });
 
-        section(ui, "Couleur", true, |ui| {
-            adjust(ui, "Température", &mut self.retouch.temperature, -100.0..=100.0, 0);
-            adjust(ui, "Teinte", &mut self.retouch.tint, -100.0..=100.0, 0);
+        section(ui, "Color", true, |ui| {
+            adjust(ui, "Temperature", &mut self.retouch.temperature, -100.0..=100.0, 0);
+            adjust(ui, "Tint", &mut self.retouch.tint, -100.0..=100.0, 0);
             adjust(ui, "Vibrance", &mut self.retouch.vibrance, -100.0..=100.0, 0);
             adjust(ui, "Saturation", &mut self.retouch.saturation, -100.0..=100.0, 0);
         });
 
-        section(ui, "Courbe des tons", true, |ui| {
+        section(ui, "Tone curve", true, |ui| {
             segmented(
                 ui,
                 &mut self.curve_channel,
-                &[(0usize, "RVB"), (1, "Rouge"), (2, "Vert"), (3, "Bleu")],
+                &[(0usize, "RVB"), (1, "Red"), (2, "Green"), (3, "Blue")],
             );
             let ch = self.curve_channel.min(3);
             let color = [
@@ -1792,74 +1792,74 @@ impl CurveApp {
             ][ch];
             curve_editor(ui, &mut self.retouch.curves[ch], color);
             ui.label(
-                egui::RichText::new(t("Glisser : déplacer un point · Glisser dans le vide : en ajouter un · Double-clic : le supprimer"))
+                egui::RichText::new(t("Drag: move a point · Drag on empty space: add one · Double-click: delete it"))
                     .small()
                     .color(MUTED),
             );
-            if ui.small_button(t("Réinitialiser cette courbe")).clicked() {
+            if ui.small_button(t("Reset this curve")).clicked() {
                 self.retouch.curves[ch] = identity_curve();
             }
         });
 
-        section(ui, "Détail", false, |ui| {
-            adjust(ui, "Clarté", &mut self.retouch.clarity, -100.0..=100.0, 0);
+        section(ui, "Detail", false, |ui| {
+            adjust(ui, "Clarity", &mut self.retouch.clarity, -100.0..=100.0, 0);
             adjust(ui, "Texture", &mut self.retouch.texture, -100.0..=100.0, 0);
             adjust(ui, "Dehaze", &mut self.retouch.dehaze, -100.0..=100.0, 0);
-            nlp_slider(ui, "Netteté", &mut self.retouch.sharpness, 0.0..=150.0, 0.0, 0, false);
-            nlp_slider(ui, "Rayon netteté", &mut self.retouch.sharp_radius, 0.5..=3.0, 1.0, 1, false);
-            nlp_slider(ui, "Bruit luminance", &mut self.retouch.luminance_nr, 0.0..=100.0, 0.0, 0, false);
-            nlp_slider(ui, "Bruit couleur", &mut self.retouch.color_nr, 0.0..=100.0, 0.0, 0, false);
+            nlp_slider(ui, "Sharpening", &mut self.retouch.sharpness, 0.0..=150.0, 0.0, 0, false);
+            nlp_slider(ui, "Sharpen radius", &mut self.retouch.sharp_radius, 0.5..=3.0, 1.0, 1, false);
+            nlp_slider(ui, "Luminance noise", &mut self.retouch.luminance_nr, 0.0..=100.0, 0.0, 0, false);
+            nlp_slider(ui, "Color noise", &mut self.retouch.color_nr, 0.0..=100.0, 0.0, 0, false);
         });
 
-        section(ui, "Effets", false, |ui| {
+        section(ui, "Effects", false, |ui| {
             nlp_slider(ui, "Grain", &mut self.retouch.grain, 0.0..=100.0, 0.0, 0, false);
-            nlp_slider(ui, "Taille du grain", &mut self.retouch.grain_size, 0.0..=100.0, 25.0, 0, false);
-            adjust(ui, "Vignettage", &mut self.retouch.vignette, -100.0..=100.0, 0);
+            nlp_slider(ui, "Grain size", &mut self.retouch.grain_size, 0.0..=100.0, 25.0, 0, false);
+            adjust(ui, "Vignetting", &mut self.retouch.vignette, -100.0..=100.0, 0);
         });
 
-        section(ui, "Virage partiel", false, |ui| {
-            nlp_slider(ui, "Teinte ombres", &mut self.retouch.split_shadow_hue, 0.0..=360.0, 0.0, 0, false);
-            nlp_slider(ui, "Sat. ombres", &mut self.retouch.split_shadow_sat, 0.0..=100.0, 0.0, 0, false);
-            nlp_slider(ui, "Teinte hautes", &mut self.retouch.split_high_hue, 0.0..=360.0, 0.0, 0, false);
-            nlp_slider(ui, "Sat. hautes", &mut self.retouch.split_high_sat, 0.0..=100.0, 0.0, 0, false);
+        section(ui, "Split toning", false, |ui| {
+            nlp_slider(ui, "Shadow hue", &mut self.retouch.split_shadow_hue, 0.0..=360.0, 0.0, 0, false);
+            nlp_slider(ui, "Shadow sat.", &mut self.retouch.split_shadow_sat, 0.0..=100.0, 0.0, 0, false);
+            nlp_slider(ui, "Highlight hue", &mut self.retouch.split_high_hue, 0.0..=360.0, 0.0, 0, false);
+            nlp_slider(ui, "Highlight sat.", &mut self.retouch.split_high_sat, 0.0..=100.0, 0.0, 0, false);
             adjust(ui, "Balance", &mut self.retouch.split_balance, -100.0..=100.0, 0);
-            adjust(ui, "Teinte ombres vert", &mut self.retouch.shadow_tint, -100.0..=100.0, 0);
+            adjust(ui, "Shadow tint", &mut self.retouch.shadow_tint, -100.0..=100.0, 0);
         });
 
-        section(ui, "Étalonnage des couleurs", false, |ui| {
-            let zones = ["Global", "Médiums", "Ombres", "Hautes lumières"];
+        section(ui, "Color grading", false, |ui| {
+            let zones = ["Global", "Midtones", "Shadows", "Highlights"];
             for (zi, zone) in zones.iter().enumerate() {
                 ui.label(egui::RichText::new(t(*zone)).small().color(MUTED));
-                nlp_slider(ui, "Teinte", &mut self.retouch.grade[zi][0], 0.0..=360.0, 0.0, 0, false);
+                nlp_slider(ui, "Tint", &mut self.retouch.grade[zi][0], 0.0..=360.0, 0.0, 0, false);
                 adjust(ui, "Saturation", &mut self.retouch.grade[zi][1], -100.0..=100.0, 0);
                 adjust(ui, "Luminance", &mut self.retouch.grade[zi][2], -100.0..=100.0, 0);
                 ui.add_space(4.0);
             }
         });
 
-        section(ui, "Zones de tons", false, |ui| {
-            adjust(ui, "Ombres", &mut self.retouch.parametric[0], -100.0..=100.0, 0);
-            adjust(ui, "Sombres", &mut self.retouch.parametric[1], -100.0..=100.0, 0);
-            adjust(ui, "Claires", &mut self.retouch.parametric[2], -100.0..=100.0, 0);
-            adjust(ui, "Hautes lumières", &mut self.retouch.parametric[3], -100.0..=100.0, 0);
-            nlp_slider(ui, "Seuil ombres", &mut self.retouch.parametric_splits[0], 0.0..=100.0, 25.0, 0, false);
-            nlp_slider(ui, "Seuil médiums", &mut self.retouch.parametric_splits[1], 0.0..=100.0, 50.0, 0, false);
-            nlp_slider(ui, "Seuil hautes", &mut self.retouch.parametric_splits[2], 0.0..=100.0, 75.0, 0, false);
+        section(ui, "Tone regions", false, |ui| {
+            adjust(ui, "Shadows", &mut self.retouch.parametric[0], -100.0..=100.0, 0);
+            adjust(ui, "Darks", &mut self.retouch.parametric[1], -100.0..=100.0, 0);
+            adjust(ui, "Lights", &mut self.retouch.parametric[2], -100.0..=100.0, 0);
+            adjust(ui, "Highlights", &mut self.retouch.parametric[3], -100.0..=100.0, 0);
+            nlp_slider(ui, "Shadow split", &mut self.retouch.parametric_splits[0], 0.0..=100.0, 25.0, 0, false);
+            nlp_slider(ui, "Midtone split", &mut self.retouch.parametric_splits[1], 0.0..=100.0, 50.0, 0, false);
+            nlp_slider(ui, "Highlight split", &mut self.retouch.parametric_splits[2], 0.0..=100.0, 75.0, 0, false);
         });
 
         section(ui, "Calibration", false, |ui| {
-            for (ci, prim) in ["Rouge", "Vert", "Bleu"].iter().enumerate() {
+            for (ci, prim) in ["Red", "Green", "Blue"].iter().enumerate() {
                 ui.label(egui::RichText::new(t(*prim)).small().color(MUTED));
-                adjust(ui, "Teinte", &mut self.retouch.calib[ci][0], -100.0..=100.0, 0);
+                adjust(ui, "Tint", &mut self.retouch.calib[ci][0], -100.0..=100.0, 0);
                 adjust(ui, "Saturation", &mut self.retouch.calib[ci][1], -100.0..=100.0, 0);
             }
         });
 
-        section(ui, "Teinte, saturation, luminance", false, |ui| {
+        section(ui, "Hue, saturation, luminance", false, |ui| {
             let bands: Vec<(usize, &str)> = HSL_BANDS.iter().copied().enumerate().collect();
-            row(ui, "Couleur", |ui| combo(ui, "hsl_band", &mut self.hsl_band, &bands));
+            row(ui, "Color", |ui| combo(ui, "hsl_band", &mut self.hsl_band, &bands));
             let b = self.hsl_band.min(7);
-            adjust(ui, "Teinte", &mut self.retouch.hsl[b][0], -100.0..=100.0, 0);
+            adjust(ui, "Tint", &mut self.retouch.hsl[b][0], -100.0..=100.0, 0);
             adjust(ui, "Saturation", &mut self.retouch.hsl[b][1], -100.0..=100.0, 0);
             adjust(ui, "Luminance", &mut self.retouch.hsl[b][2], -100.0..=100.0, 0);
         });
@@ -1867,14 +1867,14 @@ impl CurveApp {
         ui.add_space(8.0);
         ui.label(
             egui::RichText::new(
-t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
+t("Export applies the retouching and produces a 16-bit TIFF (sRGB profile)."),
             )
             .small()
             .color(MUTED),
         );
     }
 
-    /// Pellicule : une vignette par image ouverte.
+    /// Filmstrip: one thumbnail per open image.
     fn filmstrip(&mut self, ctx: &egui::Context) {
         if self.docs.is_empty() {
             return;
@@ -1905,7 +1905,7 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
                             rect.expand(1.0), 0.0,
                             egui::Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { ACCENT } else { BORDER_STRONG }),
                         );
-                        let tag = if d.origin.is_some() { t("RETOUCHE") } else { t("NÉG") };
+                        let tag = if d.origin.is_some() { t("RETOUCH") } else { t("NEG") };
                         ui.painter().text(rect.left_top() + egui::vec2(4.0, 3.0), egui::Align2::LEFT_TOP, tag, egui::FontId::proportional(10.0), TEXT);
                         let name = d.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let resp = resp.on_hover_text(name);
@@ -1927,7 +1927,7 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
                     }
                     if ui
                         .add_sized([44.0, 60.0], egui::Button::new(egui::RichText::new(t("+")).size(20.0)))
-                        .on_hover_text(t("Ouvrir d'autres scans"))
+                        .on_hover_text(t("Open more scans"))
                         .clicked()
                     {
                         add = true;
@@ -1945,7 +1945,7 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
         }
     }
 
-    /// Barre d'outils sous l'image : rotation, miroir, recadrage.
+    /// Toolbar under the image: rotation, mirror, crop.
     fn tools_bar(&mut self, ctx: &egui::Context) {
         let frame = egui::Frame::none()
             .fill(SURFACE)
@@ -1955,48 +1955,48 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
             ui.horizontal(|ui| {
                 let loaded = self.full.is_some();
                 let can_edit = loaded && !self.busy && !self.crop_mode && !self.spot_mode;
-                if ui.add_enabled(can_edit, egui::Button::new(t("↺"))).on_hover_text(t("Rotation 90° à gauche")).clicked() {
+                if ui.add_enabled(can_edit, egui::Button::new(t("↺"))).on_hover_text(t("Rotate 90° left")).clicked() {
                     self.transform_full(Transform::RotateLeft);
                 }
-                if ui.add_enabled(can_edit, egui::Button::new(t("↻"))).on_hover_text(t("Rotation 90° à droite")).clicked() {
+                if ui.add_enabled(can_edit, egui::Button::new(t("↻"))).on_hover_text(t("Rotate 90° right")).clicked() {
                     self.transform_full(Transform::RotateRight);
                 }
-                if ui.add_enabled(can_edit, egui::Button::new(t("↔"))).on_hover_text(t("Miroir horizontal")).clicked() {
+                if ui.add_enabled(can_edit, egui::Button::new(t("↔"))).on_hover_text(t("Flip horizontally")).clicked() {
                     self.transform_full(Transform::Mirror);
                 }
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(6.0);
                 if ui
-                    .add_enabled(loaded && !self.crop_mode && !self.spot_mode, egui::Button::new(t("Recadrer")))
-                    .on_hover_text(t("Tracer la zone à garder : retire les bords de la pellicule avant l'analyse"))
+                    .add_enabled(loaded && !self.crop_mode && !self.spot_mode, egui::Button::new(t("Crop")))
+                    .on_hover_text(t("Draw the area to keep: removes the film borders before analysis"))
                     .clicked()
                 {
                     self.enter_crop();
                 }
                 if self.crop.is_some() && !self.crop_mode {
-                    ui.label(egui::RichText::new(t("Recadré")).small().color(ACCENT));
-                    if ui.small_button(t("Annuler le recadrage")).clicked() {
+                    ui.label(egui::RichText::new(t("Cropped")).small().color(ACCENT));
+                    if ui.small_button(t("Undo crop")).clicked() {
                         self.clear_crop();
                     }
                 }
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(6.0);
-                if ui.add_enabled(loaded, egui::Button::new(t("-"))).on_hover_text(t("Dézoomer (molette)")).clicked() {
+                if ui.add_enabled(loaded, egui::Button::new(t("-"))).on_hover_text(t("Zoom out (wheel)")).clicked() {
                     self.zoom = (self.zoom / 1.5).max(1.0);
                     self.last_change = std::time::Instant::now();
                     if self.zoom <= 1.0 {
                         self.pan = egui::Vec2::ZERO;
                     }
                 }
-                if ui.add_enabled(loaded, egui::Button::new(t("+"))).on_hover_text(t("Zoomer (molette)")).clicked() {
+                if ui.add_enabled(loaded, egui::Button::new(t("+"))).on_hover_text(t("Zoom in (wheel)")).clicked() {
                     self.zoom = (self.zoom * 1.5).min(12.0);
                     self.last_change = std::time::Instant::now();
                 }
                 if ui
-                    .add_enabled(loaded, egui::Button::new(t("Ajuster")))
-                    .on_hover_text(t("Afficher l'image entière (double-clic)"))
+                    .add_enabled(loaded, egui::Button::new(t("Fit")))
+                    .on_hover_text(t("Show the whole image (double-click)"))
                     .clicked()
                 {
                     self.zoom = 1.0;
@@ -2005,21 +2005,21 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
                 ui.label(egui::RichText::new(format!("{:.0} %", self.zoom * 100.0)).small().monospace().color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(can_edit, egui::Button::new(t("Analyser")))
-                        .on_hover_text(t("Relancer l'analyse en pleine résolution"))
+                        .add_enabled(can_edit, egui::Button::new(t("Analyze")))
+                        .on_hover_text(t("Re-run the analysis at full resolution"))
                         .clicked()
                     {
                         self.analyze_full();
                     }
                     ui.add_space(6.0);
-                    // l'ordre est inversé : la mise en page va de droite à gauche
+                    // the order is reversed: the layout runs right to left
                     let mut view = self.view;
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
                         let names = if self.is_positive() {
-                            [(View::Split, "Comparer"), (View::Negative, "Avant"), (View::Positive, "Retouché")]
+                            [(View::Split, "Compare"), (View::Negative, "Before"), (View::Positive, "Retouched")]
                         } else {
-                            [(View::Split, "Comparer"), (View::Negative, "Original"), (View::Positive, "Converti")]
+                            [(View::Split, "Compare"), (View::Negative, "Original"), (View::Positive, "Converted")]
                         };
                         for (v, label) in names {
                             let selected = view == v;
@@ -2027,7 +2027,7 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
                                 egui::RichText::new(label).color(if selected { egui::Color32::WHITE } else { MUTED }),
                             )
                             .fill(if selected { ACCENT_DIM } else { CONTROL });
-                            if ui.add_enabled(loaded && !self.crop_mode, btn).on_hover_text(t("Touche N : converti / original")).clicked() {
+                            if ui.add_enabled(loaded && !self.crop_mode, btn).on_hover_text(t("N key: converted / original")).clicked() {
                                 view = v;
                             }
                         }
@@ -2054,24 +2054,24 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
             let painter = ui.painter().clone();
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
 
-            // pinceau correcteur : image agrandie, clic = correction
+            // healing brush: enlarged image, click = fix
             if self.spot_mode {
                 self.spot_canvas(ui, ctx, area);
                 return;
             }
 
-            // vue double : négatif à gauche, positif à droite
+            // split view: negative on the left, positive on the right
             if self.view == View::Split {
                 if let (Some(neg), Some(pos)) = self.display_textures() {
                     let (left, right) = (
                         egui::Rect::from_min_max(area.min, egui::pos2(area.center().x, area.max.y)),
                         egui::Rect::from_min_max(egui::pos2(area.center().x, area.min.y), area.max),
                     );
-                    // une seule réponse pour toute la zone ; le zoom et le déplacement s'appliquent aux deux côtés
+                    // a single response for the whole area; zoom and pan apply to both sides
                     let resp = ui.allocate_rect(area, egui::Sense::click_and_drag());
                     let fit_left = fit_rect(left, neg.size_vec2(), 28.0);
                     let rect_left = self.view_transform(ctx, &resp, fit_left, true);
-                    for (half, tex, label) in [(left, &neg, t("ORIGINAL")), (right, &pos, t("CONVERTI"))] {
+                    for (half, tex, label) in [(left, &neg, t("ORIGINAL")), (right, &pos, t("CONVERTED"))] {
                         let fit = fit_rect(half, tex.size_vec2(), 28.0);
                         let rect = if half == left {
                             rect_left
@@ -2101,9 +2101,9 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
             painter.rect_filled(rect.expand(1.5), 0.0, egui::Color32::from_rgb(44, 46, 52));
             painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
 
-            // tracé du recadrage
+            // crop drawing
             if self.crop_mode {
-                // curseur : poignée, déplacement ou nouveau tracé
+                // cursor: handle, move, or new frame
                 let icon_for = |kind: &CropHit| match kind {
                     CropHit::Handle(i) => match i {
                         0 | 4 => egui::CursorIcon::ResizeNwSe,
@@ -2140,7 +2140,7 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
                     self.crop_drag = None;
                     if let Some(r) = self.crop {
                         if r.width() < 0.015 || r.height() < 0.015 {
-                            self.crop = None; // clic accidentel
+                            self.crop = None; // accidental click
                         } else {
                             self.dirty = true;
                             self.analysis_info.clear();
@@ -2149,7 +2149,7 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
                 }
             }
 
-            // overlay du recadrage : seulement pendant le tracé
+            // crop overlay: only while drawing
             if let Some(c) = self.crop.filter(|_| self.crop_mode) {
                 let sel = egui::Rect::from_min_max(norm_to_pos(rect, c.min), norm_to_pos(rect, c.max));
                 let dim = egui::Color32::from_black_alpha(140);
@@ -2190,11 +2190,11 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
             if !self.crop_mode {
                 if let (Some(c), Some(full)) = (self.crop, &self.full) {
                     let (w, h) = ((c.width() * full.w as f32) as u32, (c.height() * full.h as f32) as u32);
-                    chip(&painter, area.left_top() + egui::vec2(12.0, 12.0), &tf("Recadré · {0} × {1}", &[w.to_string(), h.to_string()]), egui::Align2::LEFT_TOP);
+                    chip(&painter, area.left_top() + egui::vec2(12.0, 12.0), &tf("Cropped · {0} × {1}", &[w.to_string(), h.to_string()]), egui::Align2::LEFT_TOP);
                 }
             }
 
-            // barre d'action du mode recadrage
+            // action bar for crop mode
             if self.crop_mode {
                 egui::Area::new(egui::Id::new("crop-bar"))
                     .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -18.0))
@@ -2208,24 +2208,24 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     let hint = if self.crop.is_some() {
-                                        if self.crop_suggested { t("Cadre suggéré : ajustez-le avec les poignées, puis Appliquer.") } else { t("Glissez les poignées pour ajuster, le cadre pour le déplacer.") }
+                                        if self.crop_suggested { t("Suggested frame: adjust it with the handles, then Apply.") } else { t("Drag the handles to adjust, the frame to move it.") }
                                     } else {
-                                        t("Tracez la zone à garder, sans les bords de la pellicule.")
+                                        t("Draw the area to keep, without the film borders.")
                                     };
                                     ui.label(egui::RichText::new(hint).color(TEXT));
                                     ui.add_space(8.0);
-                                    if ui.button(t("Tout garder")).on_hover_text(t("Ne pas recadrer")).clicked() {
+                                    if ui.button(t("Keep all")).on_hover_text(t("Don't crop")).clicked() {
                                         self.crop = None;
                                     }
-                                    if ui.button(t("Annuler")).on_hover_text(t("Échap")).clicked() {
+                                    if ui.button(t("Cancel")).on_hover_text(t("Esc")).clicked() {
                                         self.cancel_crop();
                                     }
                                     let apply = egui::Button::new(
-                                        egui::RichText::new(t("Appliquer")).strong().color(TEXT),
+                                        egui::RichText::new(t("Apply")).strong().color(TEXT),
                                     )
                                     .fill(ACCENT_DIM)
                                     .stroke(egui::Stroke::new(1.0, BORDER_STRONG));
-                                    if ui.add(apply).on_hover_text(t("Entrée")).clicked() {
+                                    if ui.add(apply).on_hover_text(t("Enter")).clicked() {
                                         self.apply_crop();
                                     }
                                 });
@@ -2233,7 +2233,7 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
                     });
             }
 
-            // suggestion de recadrage : cadre en pointillés, à valider
+            // crop suggestion: dashed frame, to be confirmed
             if let (Some(sug), false, None) = (self.suggestion, self.crop_mode, self.crop) {
                 let sel = egui::Rect::from_min_max(norm_to_pos(rect, sug.min), norm_to_pos(rect, sug.max));
                 let stroke = egui::Stroke::new(1.5, TEXT);
@@ -2249,18 +2249,18 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
                             .inner_margin(egui::Margin::symmetric(14.0, 10.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(t("Recadrage suggéré pour cette image")).color(TEXT));
+                                    ui.label(egui::RichText::new(t("Suggested crop for this image")).color(TEXT));
                                     ui.add_space(8.0);
-                                    if ui.button(t("Ignorer")).clicked() {
+                                    if ui.button(t("Ignore")).clicked() {
                                         self.ignore_suggestion();
                                     }
-                                    if ui.button(t("Ajuster")).on_hover_text(t("Modifier le cadre suggéré avant de l'appliquer")).clicked() {
+                                    if ui.button(t("Fit")).on_hover_text(t("Edit the suggested frame before applying it")).clicked() {
                                         self.adjust_suggestion();
                                     }
-                                    let apply = egui::Button::new(egui::RichText::new(t("Appliquer")).strong().color(TEXT))
+                                    let apply = egui::Button::new(egui::RichText::new(t("Apply")).strong().color(TEXT))
                                         .fill(ACCENT_DIM)
                                         .stroke(egui::Stroke::new(1.0, BORDER_STRONG));
-                                    if ui.add(apply).on_hover_text(t("Entrée")).clicked() {
+                                    if ui.add(apply).on_hover_text(t("Enter")).clicked() {
                                         self.apply_suggestion();
                                     }
                                 });
@@ -2271,17 +2271,17 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
             chip(
                 &painter,
                 rect.left_bottom() + egui::vec2(8.0, -8.0),
-                if self.view == View::Negative { t("ORIGINAL") } else { t("CONVERTI") },
+                if self.view == View::Negative { t("ORIGINAL") } else { t("CONVERTED") },
                 egui::Align2::LEFT_BOTTOM,
             );
         });
     }
 
-    /// Écran d'accueil : aucune image ouverte.
+    /// Welcome screen: no image open.
     fn empty_state(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
         let c = area.center();
         let painter = ui.painter();
-        // pictogramme : une vue de pellicule dessinée au trait
+        // pictogram: a film frame drawn in outline
         let icon = egui::Rect::from_center_size(egui::pos2(c.x, c.y - 70.0), egui::vec2(88.0, 62.0));
         painter.rect_stroke(icon, 0.0, egui::Stroke::new(2.0, BORDER_STRONG));
         for k in 0..5 {
@@ -2301,7 +2301,7 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
             painter.text(
                 egui::pos2(c.x, c.y + 4.0),
                 egui::Align2::CENTER_CENTER,
-                t("Chargement du scan…"),
+                t("Loading scan…"),
                 egui::FontId::proportional(20.0),
                 TEXT,
             );
@@ -2311,26 +2311,26 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
         painter.text(
             egui::pos2(c.x, c.y + 4.0),
             egui::Align2::CENTER_CENTER,
-            t("Ouvrez un scan de négatif"),
+            t("Open a negative scan"),
             egui::FontId::proportional(22.0),
             TEXT,
         );
         painter.text(
             egui::pos2(c.x, c.y + 32.0),
             egui::Align2::CENTER_CENTER,
-            t("Glissez des fichiers dans la fenêtre, ou parcourez vos dossiers."),
+            t("Drag files into the window, or browse your folders."),
             egui::FontId::proportional(14.0),
             MUTED,
         );
         let btn_rect = egui::Rect::from_center_size(egui::pos2(c.x, c.y + 76.0), egui::vec2(190.0, 36.0));
-        let btn = egui::Button::new(egui::RichText::new(t("Ouvrir un scan…")).strong().color(TEXT)).fill(CONTROL).stroke(egui::Stroke::new(1.0, BORDER_STRONG));
+        let btn = egui::Button::new(egui::RichText::new(t("Open a scan…")).strong().color(TEXT)).fill(CONTROL).stroke(egui::Stroke::new(1.0, BORDER_STRONG));
         if ui.put(btn_rect, btn).clicked() {
             self.open_dialog();
         }
         ui.painter().text(
             egui::pos2(c.x, c.y + 116.0),
             egui::Align2::CENTER_CENTER,
-            t("RAW (RAF, NEF, CR3, ARW, DNG…)  ·  TIFF 16 bits  ·  JPEG"),
+            t("RAW (RAF, NEF, CR3, ARW, DNG…)  ·  16-bit TIFF  ·  JPEG"),
             egui::FontId::proportional(12.0),
             egui::Color32::from_rgb(110, 114, 124),
         );
@@ -2338,7 +2338,7 @@ t("L'export applique la retouche et produit un TIFF 16 bits (profil sRGB)."),
 }
 
 // -------------------------------------------------------------------------
-// Thème et composants
+// Theme and components
 // -------------------------------------------------------------------------
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(226, 226, 229);
@@ -2394,7 +2394,7 @@ fn apply_theme(ctx: &egui::Context) {
     });
 }
 
-/// Section repliable : titre en majuscules espacées, fine séparation au-dessus.
+/// Collapsible section: title in spaced capitals, thin separator above.
 fn section(ui: &mut egui::Ui, title: &str, default_open: bool, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(4.0);
     let line = ui.max_rect().width();
@@ -2413,7 +2413,7 @@ fn section(ui: &mut egui::Ui, title: &str, default_open: bool, add: impl FnOnce(
         });
 }
 
-/// Onglets soulignés (CONVERSION / RETOUCHE).
+/// Underlined tabs (CONVERSION / RETOUCH).
 fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 18.0;
@@ -2438,7 +2438,7 @@ fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &s
     ui.add_space(4.0);
 }
 
-/// Ligne « étiquette — contrôle » pour les listes et les cases.
+/// "label — control" row for lists and checkboxes.
 fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
@@ -2452,7 +2452,7 @@ fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-/// Contrôle segmenté (choix exclusif à peu d'options).
+/// Segmented control (exclusive choice among few options).
 fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -2481,8 +2481,8 @@ fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, option
         });
 }
 
-/// Curseur fin : étiquette à gauche, piste, valeur à droite. Un double-clic
-/// remet la valeur par défaut ; la piste se remplit à partir de cette valeur.
+/// Thin slider: label on the left, track, value on the right. A double-click
+/// resets the default value; the track fills from that value.
 fn nlp_slider(
     ui: &mut egui::Ui,
     label: &str,
@@ -2575,12 +2575,12 @@ fn nlp_slider(
     resp
 }
 
-/// Curseur de retouche (-100..100 ou exposition) : défaut = 0.
+/// Retouch slider (-100..100 or exposure): default = 0.
 fn adjust(ui: &mut egui::Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize) {
     nlp_slider(ui, label, value, range, 0.0, decimals, false);
 }
 
-/// Histogramme RVB du positif affiché.
+/// RGB histogram of the displayed positive.
 fn histogram(ui: &mut egui::Ui, hist: Option<&[[f32; HIST_BINS]; 3]>) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 86.0), egui::Sense::hover());
@@ -2592,10 +2592,10 @@ fn histogram(ui: &mut egui::Ui, hist: Option<&[[f32; HIST_BINS]; 3]>) {
         p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0, egui::Color32::from_rgb(24, 24, 26)));
     }
     let Some(h) = hist else {
-        p.text(rect.center(), egui::Align2::CENTER_CENTER, t("Histogramme"), egui::FontId::proportional(12.0), MUTED);
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, t("Histogram"), egui::FontId::proportional(12.0), MUTED);
         return;
     };
-    // normalisation sur les bins intérieurs : les pics d'écrêtage ne l'écrasent pas
+    // normalize on the inner bins: clipping peaks don't squash it
     let max = h
         .iter()
         .flat_map(|c| c[2..HIST_BINS - 2].iter())
@@ -2623,8 +2623,8 @@ fn histogram(ui: &mut egui::Ui, hist: Option<&[[f32; HIST_BINS]; 3]>) {
     }
 }
 
-/// Éditeur de courbe : glisser un point, glisser dans le vide pour en ajouter
-/// un, double-clic pour en supprimer un. Les extrémités ne bougent qu'en hauteur.
+/// Curve editor: drag a point, drag on empty space to add
+/// one, double-click to delete one. The end points only move vertically.
 fn curve_editor(ui: &mut egui::Ui, pts: &mut Vec<(f32, f32)>, color: egui::Color32) {
     if pts.len() < 2 {
         *pts = identity_curve();
@@ -2712,13 +2712,13 @@ fn curve_editor(ui: &mut egui::Ui, pts: &mut Vec<(f32, f32)>, color: egui::Color
     }
 }
 
-/// Dossier où les presets importés sont conservés d'une session à l'autre.
-/// Dossier temporaire des JPG générés (vidé au démarrage).
+/// Folder where imported presets are kept from one session to the next.
+/// Temporary folder for generated JPGs (emptied at startup).
 fn generated_dir() -> PathBuf {
     std::env::temp_dir().join("curve").join("generated")
 }
 
-/// Recopie les presets de l'ancien nom (negfix) vers le dossier actuel, une seule fois.
+/// Copies the presets from the old name (negfix) to the current folder, once.
 fn migrate_old_presets() {
     let Some(new_dir) = presets_dir() else { return };
     let Some(base) = new_dir.parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()) else { return };
@@ -2751,7 +2751,7 @@ fn decode_text(bytes: &[u8]) -> String {
 }
 
 fn read_preset_file(path: &std::path::Path) -> Result<UserPreset, String> {
-    let bytes = std::fs::read(path).map_err(|e| tf("lecture impossible ({0})", &[e.to_string()]))?;
+    let bytes = std::fs::read(path).map_err(|e| tf("can't read the file ({0})", &[e.to_string()]))?;
     let parsed = parse_preset(&decode_text(&bytes))?;
     let name = parsed
         .name
@@ -2776,7 +2776,7 @@ fn load_presets() -> Vec<UserPreset> {
     out
 }
 
-/// Pastille de texte posée sur l'image.
+/// Text chip placed on the image.
 fn chip(painter: &egui::Painter, pos: egui::Pos2, text: &str, anchor: egui::Align2) {
     let font = egui::FontId::proportional(11.5);
     let galley = painter.layout_no_wrap(text.to_string(), font, egui::Color32::from_rgb(235, 237, 241));
@@ -2786,7 +2786,7 @@ fn chip(painter: &egui::Painter, pos: egui::Pos2, text: &str, anchor: egui::Alig
     painter.galley(rect.min + pad, galley, egui::Color32::WHITE);
 }
 
-/// Graphe de la courbe composée (profil film × tonalité), par canal.
+/// Graph of the composed curve (film profile × tone), per channel.
 fn curve_plot(ui: &mut egui::Ui, luts: &[Vec<f32>; 3]) {
     let w = ui.available_width().min(300.0);
     let (response, painter) = ui.allocate_painter(egui::vec2(w, w * 0.5), egui::Sense::hover());
@@ -2815,7 +2815,7 @@ fn curve_plot(ui: &mut egui::Ui, luts: &[Vec<f32>; 3]) {
     }
 }
 
-/// Rectangle de l'image ajustée à une zone, avec marge.
+/// Rectangle of the image fitted to an area, with margin.
 fn fit_rect(area: egui::Rect, tsz: egui::Vec2, margin: f32) -> egui::Rect {
     let avail = area.size() - egui::vec2(2.0 * margin, 2.0 * margin);
     let scale = (avail.x / tsz.x.max(1.0)).min(avail.y / tsz.y.max(1.0));
@@ -2833,7 +2833,7 @@ fn pos_to_norm(rect: egui::Rect, p: egui::Pos2) -> egui::Pos2 {
     )
 }
 
-/// Vignette de la pellicule (la version RAW, linéaire, est éclaircie pour être lisible).
+/// Filmstrip thumbnail (the RAW version, being linear, is brightened to be legible).
 fn make_thumb(ctx: &egui::Context, full: &Rgb16, path: &std::path::Path) -> egui::TextureHandle {
     let th = curve_io::thumbnail_rgb16(full, 200);
     let is_raw = path
@@ -2871,14 +2871,14 @@ impl eframe::App for CurveApp {
                             None
                         }
                     };
-                    // pas de suggestion de cadre pour un JPG généré : il est déjà recadré
+                    // no frame suggestion for a generated JPG: it is already cropped
                     let suggestion = if origin.is_some() {
                         None
                     } else {
                         curve_io::autocrop::detect_frame(&full)
                             .map(|c| egui::Rect::from_min_max(egui::pos2(c.x0, c.y0), egui::pos2(c.x1, c.y1)))
                     };
-                    // l'image positive s'ouvre toujours ; sinon : première image, ou dernière de la file
+                    // the positive image always opens; otherwise: first image, or last of the queue
                     let activate = self.docs.is_empty() || self.queue.is_empty() || origin.is_some();
                     if activate {
                         self.save_current();
@@ -2899,10 +2899,10 @@ impl eframe::App for CurveApp {
                     }
                     self.busy = false;
                     self.status = if origin.is_some() {
-                        tf("Image prête : {0} · Retouchez-la ici, puis Exporter.", &[path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()])
+                        tf("Image ready: {0} · Retouch it here, then Export.", &[path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()])
                     } else {
                         tf(
-                            "Chargé en {0}s : {1} · Conseil : recadrez d'abord (Recadrer) pour retirer les bords de la pellicule.",
+                            "Loaded in {0}s: {1} · Tip: crop first (Crop) to remove the film borders.",
                             &[format!("{load_secs:.1}"), path.display().to_string()],
                         )
                     };
@@ -2910,7 +2910,7 @@ impl eframe::App for CurveApp {
                 }
                 JobResult::HiRes { gen, edge, rendered } => {
                     self.hires_busy = false;
-                    // un résultat calculé pour d'anciens réglages est simplement écarté
+                    // a result computed for old settings is simply discarded
                     if let (Some(r), true) = (rendered, gen == self.render_gen) {
                         let neg = ctx.load_texture(
                             "curve-hires-negative",
@@ -2962,10 +2962,10 @@ impl eframe::App for CurveApp {
         }
 
         if self.dirty {
-            // l'aperçu ne doit jamais tuer l'application : panic isolée
-            curve_io::log("refresh preview : début");
+            // the preview must never kill the application: isolated panic
+            curve_io::log("refresh preview: start");
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.refresh_preview(ctx)));
-            curve_io::log("refresh preview : fin");
+            curve_io::log("refresh preview: end");
             if let Ok(info) = LAST_ANALYSIS.lock() {
                 self.analysis_info = info.clone();
             }
@@ -2977,13 +2977,13 @@ impl eframe::App for CurveApp {
     }
 }
 
-/// Décodage RAW via le binaire curve.exe en sous-process : bloque ni ne
-/// tue la GUI (timeout 90 s, kill).
+/// RAW decoding through the curve.exe binary in a subprocess: neither blocks
+/// nor kills the GUI (90 s timeout, kill).
 fn decode_raw_via_subprocess(p: &std::path::Path) -> Result<Rgb16, String> {
     let exe_name = if cfg!(windows) { "curve.exe" } else { "curve" };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(exe_name);
     if !exe.exists() {
-        // binaire absent (build partiel) : retombe sur le chargement in-process
+        // binary missing (partial build): falls back to in-process loading
         return curve_io::load_rgb16(p).map_err(|e| format!("{e}"));
     }
     let out = p.with_extension(format!("curve-{}", std::process::id()));
@@ -2993,9 +2993,9 @@ fn decode_raw_via_subprocess(p: &std::path::Path) -> Result<Rgb16, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW : pas de console qui clignote
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no flashing console
     }
-    let mut child = cmd.spawn().map_err(|e| tf("lancement décodeur : {0}", &[e.to_string()]))?;
+    let mut child = cmd.spawn().map_err(|e| tf("starting the decoder: {0}", &[e.to_string()]))?;
     let mut stderr_pipe = child.stderr.take();
 
     let t0 = std::time::Instant::now();
@@ -3008,16 +3008,16 @@ fn decode_raw_via_subprocess(p: &std::path::Path) -> Result<Rgb16, String> {
                     let _ = s.read_to_string(&mut err_txt);
                 }
                 curve_io::log(&format!(
-                    "sous-process fin : {} ; stderr : {}",
+                    "subprocess done: {}; stderr: {}",
                     status,
-                    if err_txt.trim().is_empty() { "(vide)" } else { err_txt.trim() }
+                    if err_txt.trim().is_empty() { "(empty)" } else { err_txt.trim() }
                 ));
                 let _ = stderr_pipe;
                 if !status.success() {
                     let _ = std::fs::remove_file(&out);
                     return Err(format!(
-                        "décodeur isolé : {}",
-                        if err_txt.trim().is_empty() { format!("échec ({})", status) } else { err_txt.trim().to_string() }
+                        "isolated decoder: {}",
+                        if err_txt.trim().is_empty() { format!("failed ({})", status) } else { err_txt.trim().to_string() }
                     ));
                 }
                 break;
@@ -3026,22 +3026,22 @@ fn decode_raw_via_subprocess(p: &std::path::Path) -> Result<Rgb16, String> {
                 if t0.elapsed() > std::time::Duration::from_secs(90) {
                     let _ = child.kill();
                     let _ = std::fs::remove_file(&out);
-                    return Err(t("décodage abandonné après 90 s (décodeur bloqué)").to_string());
+                    return Err(t("decoding aborted after 90 s (decoder stuck)").to_string());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(120));
             }
-            Err(e) => return Err(tf("attente décodeur : {0}", &[e.to_string()])),
+            Err(e) => return Err(tf("waiting for the decoder: {0}", &[e.to_string()])),
         }
     }
 
-    let result = curve_io::read_raw16_bin(&out).map_err(|e| tf("sortie du décodeur : {0}", &[e.to_string()]));
+    let result = curve_io::read_raw16_bin(&out).map_err(|e| tf("decoder output: {0}", &[e.to_string()]));
     let _ = std::fs::remove_file(&out);
     result
 }
 
-/// Export d'une image positive retouchée (JPG ou TIFF selon l'extension).
-/// Ramène les points (coordonnées de l'image entière) dans le repère d'un cadre recadré ;
-/// les points hors du cadre sont écartés.
+/// Export of a retouched positive image (JPG or TIFF depending on the extension).
+/// Maps the points (whole-image coordinates) into the frame of a cropped area;
+/// points outside the frame are discarded.
 fn map_spots(spots: &[Spot], crop: Option<egui::Rect>) -> Vec<Spot> {
     let Some(c) = crop else { return spots.to_vec() };
     let (cw, ch) = (c.width(), c.height());
@@ -3101,10 +3101,10 @@ fn export_sync(
 
 fn main() -> Result<(), eframe::Error> {
     i18n::load_pref();
-    curve_io::log("GUI : démarrage");
+    curve_io::log("GUI: starting");
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        curve_io::log(&format!("PANIC : {info}"));
+        curve_io::log(&format!("PANIC: {info}"));
         default_hook(info);
     }));
     let opts = eframe::NativeOptions {
@@ -3123,7 +3123,7 @@ fn main() -> Result<(), eframe::Error> {
             migrate_old_presets();
             let mut app = CurveApp::new();
             app.presets = load_presets();
-            // fichiers passés en argument (« Ouvrir avec »)
+            // files passed as arguments ("Open with")
             for arg in std::env::args().skip(1) {
                 app.open_path(PathBuf::from(arg));
             }
@@ -3140,8 +3140,8 @@ mod tests {
         (a.min - b.min).length() < 1e-5 && (a.max - b.max).length() < 1e-5
     }
 
-    /// Le recadrage transformé doit désigner les mêmes pixels que l'image
-    /// transformée : on recadre puis on tourne, ou on tourne puis on recadre.
+    /// The transformed crop must designate the same pixels as the transformed
+    /// image: crop then rotate, or rotate then crop.
     #[test]
     fn crop_follows_the_image() {
         let (w, h) = (8u32, 6u32);
@@ -3163,13 +3163,13 @@ mod tests {
     #[test]
     fn dragging_a_handle_moves_only_its_edges() {
         let orig = egui::Rect::from_min_max(egui::pos2(0.2, 0.2), egui::pos2(0.8, 0.8));
-        // poignée 4 = coin bas-droit : les bords gauche et haut ne bougent pas
+        // handle 4 = bottom-right corner: the left and top edges don't move
         let r = apply_crop_drag(CropDrag::Resize { handle: 4, orig }, egui::pos2(0.9, 0.95));
         assert_eq!((r.min.x, r.min.y, r.max.x, r.max.y), (0.2, 0.2, 0.9, 0.95));
-        // poignée 3 = milieu du côté droit : la hauteur ne change pas
+        // handle 3 = middle of the right side: the height doesn't change
         let r = apply_crop_drag(CropDrag::Resize { handle: 3, orig }, egui::pos2(0.5, 0.1));
         assert_eq!((r.min.y, r.max.y, r.max.x), (0.2, 0.8, 0.5));
-        // on ne peut pas retourner le cadre : taille minimale conservée
+        // the frame can't be flipped: minimum size kept
         let r = apply_crop_drag(CropDrag::Resize { handle: 4, orig }, egui::pos2(0.0, 0.0));
         assert!(r.width() >= 0.0199 && r.height() >= 0.0199 && r.min == orig.min, "{r:?}");
     }
@@ -3179,8 +3179,8 @@ mod tests {
         let orig = egui::Rect::from_min_max(egui::pos2(0.2, 0.2), egui::pos2(0.6, 0.5));
         let start = egui::pos2(0.4, 0.3);
         let r = apply_crop_drag(CropDrag::Move { start, orig }, egui::pos2(2.0, -2.0));
-        assert!((r.width() - 0.4).abs() < 1e-6 && (r.height() - 0.3).abs() < 1e-6, "la taille ne change pas");
-        assert!((r.max.x - 1.0).abs() < 1e-6 && r.min.y.abs() < 1e-6, "collé au bord : {r:?}");
+        assert!((r.width() - 0.4).abs() < 1e-6 && (r.height() - 0.3).abs() < 1e-6, "the size doesn't change");
+        assert!((r.max.x - 1.0).abs() < 1e-6 && r.min.y.abs() < 1e-6, "stuck to the edge: {r:?}");
         let r = apply_crop_drag(CropDrag::New(egui::pos2(0.7, 0.7)), egui::pos2(0.3, 0.4));
         assert_eq!((r.min.x, r.min.y, r.max.x, r.max.y), (0.3, 0.4, 0.7, 0.7));
     }
@@ -3189,7 +3189,7 @@ mod tests {
     fn crop_hit_finds_handles_before_the_inside() {
         let rect = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(500.0, 400.0));
         let crop = Some(egui::Rect::from_min_max(egui::pos2(0.25, 0.25), egui::pos2(0.75, 0.75)));
-        // coin haut-gauche du cadre : (200, 175)
+        // top-left corner of the frame: (200, 175)
         assert!(matches!(crop_hit(rect, crop, egui::pos2(203.0, 178.0)), CropHit::Handle(0)));
         assert!(matches!(crop_hit(rect, crop, egui::pos2(300.0, 250.0)), CropHit::Inside));
         assert!(matches!(crop_hit(rect, crop, egui::pos2(120.0, 120.0)), CropHit::Outside));
@@ -3200,14 +3200,14 @@ mod tests {
     fn spots_follow_the_crop() {
         let spots = [
             Spot { x: 0.5, y: 0.5, r: 0.02 },
-            Spot { x: 0.05, y: 0.05, r: 0.02 }, // hors du cadre
+            Spot { x: 0.05, y: 0.05, r: 0.02 }, // outside the frame
         ];
         assert_eq!(map_spots(&spots, None).len(), 2);
         let crop = egui::Rect::from_min_max(egui::pos2(0.25, 0.25), egui::pos2(0.75, 0.75));
         let m = map_spots(&spots, Some(crop));
-        assert_eq!(m.len(), 1, "le point hors cadre est écarté");
+        assert_eq!(m.len(), 1, "the spot outside the frame is discarded");
         assert!((m[0].x - 0.5).abs() < 1e-6 && (m[0].y - 0.5).abs() < 1e-6);
-        assert!((m[0].r - 0.04).abs() < 1e-6, "le rayon (fraction de largeur) suit le zoom du cadre");
+        assert!((m[0].r - 0.04).abs() < 1e-6, "the radius (fraction of width) follows the frame zoom");
     }
 
     #[test]

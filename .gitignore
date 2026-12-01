@@ -1,13 +1,13 @@
-# compilation
+# build output
 target/
 
-# sorties de test générées
+# generated test outputs
 tests/*.tif
 tests/*.jpg
 
-# éditeurs
+# editors
 .vscode/
 .idea/
 
-# paquets de release générés
+# generated release packages
 dist/

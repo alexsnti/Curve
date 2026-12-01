@@ -1,4 +1,4 @@
-//! Lecture/écriture d'images RGB16 (TIFF avec ICC ; JPEG ; RAW : RAF, NEF, CR3, DNG…).
+//! Reading/writing RGB16 images (TIFF with ICC; JPEG; RAW: RAF, NEF, CR3, DNG…).
 
 pub mod autocrop;
 pub mod raw;
@@ -15,7 +15,7 @@ pub use raw::Rgb16;
 
 static LOG_FIRST: AtomicBool = AtomicBool::new(false);
 
-/// Journal append-only dans %TEMP%\curve\log.txt — survivant aux crash.
+/// Append-only log in %TEMP%\curve\log.txt, survives crashes.
 pub fn log(msg: &str) {
     use std::io::Write;
     let dir = std::env::temp_dir().join("curve");
@@ -38,7 +38,7 @@ pub fn log(msg: &str) {
     }
 }
 
-/// Charge une image en RGB16 : TIFF/JPEG via `image`, RAW via `rawloader`.
+/// Loads an image as RGB16: TIFF/JPEG via `image`, RAW via `rawloader`.
 pub fn load_rgb16(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>> {
     let ext = path
         .extension()
@@ -56,9 +56,9 @@ pub fn load_rgb16(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>> {
             Ok(Rgb16 { w, h, data: rgb.into_raw() })
         }
         Err(e) => {
-            // pas un format connu de `image` : tentative RAW par le décodeur générique
+            // not a format known to `image`: try RAW with the generic decoder
             raw::load_raw(path).map_err(|rl| {
-                let msg = format!("format non supporté ({e}) — tentative RAW : {rl}");
+                let msg = format!("unsupported format ({e}) — tried RAW: {rl}");
                 let boxed: Box<dyn Error + Send + Sync> = msg.into();
                 boxed
             })
@@ -66,7 +66,7 @@ pub fn load_rgb16(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>> {
     }
 }
 
-/// Recadrage normalisé (0..1) sur l'image source.
+/// Normalized crop (0..1) on the source image.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CropNorm {
     pub x0: f32,
@@ -76,7 +76,7 @@ pub struct CropNorm {
 }
 
 impl CropNorm {
-    /// Normalise : coins triés et bornés à [0,1].
+    /// Normalizes: corners sorted and clamped to [0,1].
     pub fn normalized(&self) -> CropNorm {
         CropNorm {
             x0: self.x0.min(self.x1).clamp(0.0, 1.0),
@@ -96,7 +96,7 @@ impl CropNorm {
     }
 }
 
-/// Extrait la sous-image d'un recadrage normalisé (copie des lignes utiles).
+/// Extracts the sub-image of a normalized crop (copies only the needed rows).
 pub fn crop_rgb16(img: &Rgb16, c: CropNorm) -> Rgb16 {
     let (x0, y0, x1, y1) = c.to_pixels(img.w, img.h);
     let sw = (x1 - x0) as usize;
@@ -111,7 +111,7 @@ pub fn crop_rgb16(img: &Rgb16, c: CropNorm) -> Rgb16 {
     Rgb16 { w: sw as u32, h: sh as u32, data }
 }
 
-/// Rotation par quarts de tour dans le sens horaire (0..3, modulo 4).
+/// Rotates by quarter turns clockwise (0..3, modulo 4).
 pub fn rotate_rgb16(img: &Rgb16, quarter_turns_cw: u8) -> Rgb16 {
     let (w, h) = (img.w as usize, img.h as usize);
     let t = quarter_turns_cw % 4;
@@ -134,7 +134,7 @@ pub fn rotate_rgb16(img: &Rgb16, quarter_turns_cw: u8) -> Rgb16 {
     Rgb16 { w: dw as u32, h: dh as u32, data }
 }
 
-/// Miroir horizontal (gauche <-> droite).
+/// Horizontal mirror (left <-> right).
 pub fn flip_horizontal_rgb16(img: &Rgb16) -> Rgb16 {
     let (w, h) = (img.w as usize, img.h as usize);
     let mut data = vec![0u16; 3 * w * h];
@@ -152,7 +152,7 @@ mod transform_tests {
     use super::*;
 
     fn sample() -> Rgb16 {
-        // 3x2 : pixel (x,y) = valeur 10*y + x sur les trois canaux
+        // 3x2: pixel (x,y) = value 10*y + x on all three channels
         let mut data = Vec::new();
         for y in 0..2u16 {
             for x in 0..3u16 {
@@ -170,9 +170,9 @@ mod transform_tests {
     fn rotate_cw_moves_top_left_to_top_right() {
         let r = rotate_rgb16(&sample(), 1);
         assert_eq!((r.w, r.h), (2, 3));
-        assert_eq!(at(&r, 1, 0), 0); // (0,0) -> coin haut-droit
-        assert_eq!(at(&r, 0, 0), 10); // bas-gauche -> haut-gauche
-        assert_eq!(at(&r, 1, 2), 2); // haut-droit -> bas-droit
+        assert_eq!(at(&r, 1, 0), 0); // (0,0) -> top-right corner
+        assert_eq!(at(&r, 0, 0), 10); // bottom-left -> top-left
+        assert_eq!(at(&r, 1, 2), 2); // top-right -> bottom-right
     }
 
     #[test]
@@ -195,12 +195,12 @@ mod transform_tests {
     }
 }
 
-/// Lecture d'un fichier de transfert RGB16 écrit par le sous-process de
-/// décodage : "NFRW" + u32 w + u32 h + u16 LE interleavé.
+/// Reads an RGB16 transfer file written by the decoding subprocess:
+/// "NFRW" + u32 w + u32 h + interleaved u16 LE.
 pub fn read_raw16_bin(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>> {
     let data = std::fs::read(path)?;
     if data.len() < 12 || &data[0..4] != b"NFRW" {
-        return Err("fichier de transfert invalide".into());
+        return Err("invalid transfer file".into());
     }
     let wb: [u8; 4] = data[4..8].try_into()?;
     let hb: [u8; 4] = data[8..12].try_into()?;
@@ -209,7 +209,7 @@ pub fn read_raw16_bin(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>
     let expected = 3 * (w as usize) * (h as usize);
     if w == 0 || h == 0 || data.len() != 12 + expected * 2 {
         return Err(format!(
-            "dimensions/payload incohérents : {}x{}, {} octets (attendu {})",
+            "inconsistent dimensions/payload: {}x{}, {} bytes (expected {})",
             w,
             h,
             data.len(),
@@ -218,15 +218,15 @@ pub fn read_raw16_bin(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>
         .into());
     }
     let pix: &[u16] = unsafe { std::slice::from_raw_parts(data[12..].as_ptr().cast::<u16>(), expected) };
-    // l'écriture est en LE natif (Windows x64) : réinterprétation directe
+    // the file is written in native LE (Windows x64): direct reinterpretation
     Ok(Rgb16 { w, h, data: pix.to_vec() })
 }
 
-/// Écrit le fichier de transfert RGB16 du sous-process de décodage.
+/// Writes the RGB16 transfer file for the decoding subprocess.
 pub fn write_raw16_bin(path: &Path, img: &Rgb16) -> Result<(), Box<dyn Error + Send + Sync>> {
     let expected = 3 * (img.w as usize) * (img.h as usize);
     if img.data.len() != expected {
-        return Err("taille de buffer incohérente avec les dimensions".into());
+        return Err("buffer size inconsistent with dimensions".into());
     }
     let mut buf = Vec::with_capacity(12 + expected * 2);
     buf.extend_from_slice(b"NFRW");
@@ -237,8 +237,8 @@ pub fn write_raw16_bin(path: &Path, img: &Rgb16) -> Result<(), Box<dyn Error + S
     Ok(())
 }
 
-/// Écrit une image RGB16 : TIFF avec profil ICC embarqué (tif/tiff),
-/// JPEG 8 bits (jpg/jpeg), sinon TIFF 16 bits sans ICC (déduit de l'extension).
+/// Writes an RGB16 image: TIFF with embedded ICC profile (tif/tiff),
+/// 8-bit JPEG (jpg/jpeg), otherwise 16-bit TIFF without ICC (inferred from the extension).
 pub fn save_rgb16(path: &Path, img: &Rgb16) -> Result<(), Box<dyn Error + Send + Sync>> {
     let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
     match ext.as_deref() {
@@ -250,14 +250,14 @@ pub fn save_rgb16(path: &Path, img: &Rgb16) -> Result<(), Box<dyn Error + Send +
                 .flat_map(|c| [(c[0] >> 8) as u8, (c[1] >> 8) as u8, (c[2] >> 8) as u8])
                 .collect();
             let buf: ImageBuffer<Rgb<u8>, Vec<u8>> =
-                ImageBuffer::from_raw(img.w, img.h, buf8).ok_or("dimensions incohérentes")?;
+                ImageBuffer::from_raw(img.w, img.h, buf8).ok_or("inconsistent dimensions")?;
             buf.save(path)?;
             Ok(())
         }
         _ => {
             let buf: ImageBuffer<Rgb<u16>, Vec<u16>> = ImageBuffer::from_raw(img.w, img.h, img.data.clone())
                 .ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, "taille de buffer incohérente avec les dimensions")
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "buffer size inconsistent with dimensions")
                 })?;
             buf.save(path)?;
             Ok(())
@@ -265,8 +265,8 @@ pub fn save_rgb16(path: &Path, img: &Rgb16) -> Result<(), Box<dyn Error + Send +
     }
 }
 
-/// Miniature par moyenne de bloc (box filter), parallélisée par lignes de
-/// sortie, sans copie de l'image source. Idéal pour l'aperçu interactif.
+/// Thumbnail by block averaging (box filter), parallelized over output
+/// rows, without copying the source image. Ideal for the interactive preview.
 pub fn thumbnail_rgb16(full: &Rgb16, max_edge: u32) -> Rgb16 {
     let (w, h) = (full.w as usize, full.h as usize);
     let mw = max_edge as usize;

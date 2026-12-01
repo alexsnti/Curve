@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fabrique Curve.app (binaire universel Apple silicon + Intel) puis dist/Curve-<version>.dmg.
-# À lancer sur un Mac : installer/macos/build-dmg.sh 0.1.0
+# Builds Curve.app (universal binary, Apple silicon + Intel), then dist/Curve-<version>.dmg.
+# Run on a Mac: installer/macos/build-dmg.sh 0.1.0
 set -euo pipefail
 
 VERSION="${1:-0.0.0}"
@@ -16,7 +16,7 @@ APP="dist/Curve.app"
 rm -rf "$APP" dist/dmg-root
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" dist/dmg-root
 
-# deux binaires dans l'app : l'interface, et curve (décodage RAW dans un processus isolé)
+# two binaries in the app: the GUI, and curve (RAW decoding in an isolated process)
 for bin in curve-gui curve; do
   lipo -create -output "$APP/Contents/MacOS/$bin" \
     "target/aarch64-apple-darwin/release/$bin" \
@@ -24,7 +24,7 @@ for bin in curve-gui curve; do
 done
 sed "s/__VERSION__/$VERSION/g" installer/macos/Info.plist > "$APP/Contents/Info.plist"
 
-# signature ad hoc : obligatoire pour lancer un binaire arm64 (lipo invalide la signature d'origine)
+# ad-hoc signature: required to run an arm64 binary (lipo invalidates the original signature)
 codesign --force --deep --sign - "$APP"
 
 cp -R "$APP" dist/dmg-root/

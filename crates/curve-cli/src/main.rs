@@ -17,51 +17,51 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Convertit un scan de négatif en positif.
+    /// Converts a negative scan to a positive.
     Convert {
-        /// Fichier d'entrée (TIFF 16 bits recommandé ; RAW accepté).
+        /// Input file (16-bit TIFF recommended; RAW accepted).
         input: PathBuf,
-        /// Fichier de sortie (.tif / .tiff avec ICC embarqué ; .jpg accepté).
+        /// Output file (.tif / .tiff with embedded ICC; .jpg accepted).
         #[arg(short, long)]
         output: PathBuf,
-        /// Preset scanner : generic | flextight | epson | pakon
+        /// Scanner preset: generic | flextight | epson | pakon
         #[arg(long, default_value = "generic")]
         scanner: String,
-        /// Surcharge le gamma d'entrée du preset (V_lin = V_enc ^ gamma).
+        /// Overrides the preset's input gamma (V_lin = V_enc ^ gamma).
         #[arg(long)]
         gamma_in: Option<f32>,
-        /// Modèle couleur : negative | bw | slide
+        /// Color model: negative | bw | slide
         #[arg(long, default_value = "negative")]
         color: String,
-        /// Balance des blancs : none | dynamic | midtone | shadow | highlight
+        /// White balance: none | dynamic | midtone | shadow | highlight
         #[arg(long, default_value = "none")]
         wb: String,
-        /// Séparation des couleurs en densité (diaphonie des colorants ; 1.0 = aucune).
+        /// Color separation in density (dye crosstalk; 1.0 = none).
         #[arg(long, default_value_t = 1.1)]
         color_separation: f32,
-        /// Profil film : none | generic | portra-400 | bw-fine
+        /// Film profile: none | generic | portra-400 | bw-fine
         #[arg(long, default_value = "generic")]
         film: String,
-        /// Courbe tonale : print | soft | cinematic | deep | linear
+        /// Tone curve: print | soft | cinematic | deep | linear
         #[arg(long, default_value = "print")]
         tone: String,
-        /// Désactive la détection de bordure de film.
+        /// Disables film border detection.
         #[arg(long)]
         no_border: bool,
-        /// Domaine d'inversion : density | linear
+        /// Inversion domain: density | linear
         #[arg(long, default_value = "density")]
         invert: String,
-        /// Désactive l'auto-tonalité (gamma borné type NLP).
+        /// Disables auto-tone (bounded gamma, NLP-style).
         #[arg(long)]
         no_auto_tone: bool,
-        /// Preset Lightroom (.xmp ou .lrtemplate) appliqué après la conversion.
+        /// Lightroom preset (.xmp or .lrtemplate) applied after conversion.
         #[arg(long)]
         preset: Option<PathBuf>,
     },
-    /// Décodage RAW isolé (sous-process de la GUI) : RGB16 vers un fichier de transfert.
+    /// Isolated RAW decoding (GUI subprocess): RGB16 to a transfer file.
     DecodeRaw {
         input: PathBuf,
-        /// Fichier de sortie binaire NFRW.
+        /// NFRW binary output file.
         #[arg(long)]
         out: PathBuf,
     },
@@ -84,13 +84,13 @@ fn run_convert(
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let gamma = match gamma_in {
         Some(g) => g,
-        None => scanner_gamma(&scanner).ok_or(format!("scanner inconnu : {scanner}"))?,
+        None => scanner_gamma(&scanner).ok_or(format!("unknown scanner: {scanner}"))?,
     };
 
     if matches!(input.extension().and_then(|e| e.to_str()), Some(e) if e.eq_ignore_ascii_case("jpeg") || e.eq_ignore_ascii_case("jpg"))
     {
         eprintln!(
-            "ATTENTION: entrée JPEG 8 bits — la précision de l'analyse des zones denses est dégradée. Préférer un scan TIFF 16 bits."
+            "WARNING: 8-bit JPEG input — dense-area analysis precision is degraded. Prefer a 16-bit TIFF scan."
         );
     }
 
@@ -119,7 +119,7 @@ fn run_convert(
 
     let out = curve_io::Rgb16 { w: img.w, h: img.h, data: img.to_rgb16() };
     curve_io::save_rgb16(&output, &out)?;
-    eprintln!("OK : {} ({}x{}) -> {}", input.display(), img.w, img.h, output.display());
+    eprintln!("OK: {} ({}x{}) -> {}", input.display(), img.w, img.h, output.display());
     Ok(())
 }
 
@@ -131,7 +131,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 "negative" => ColorModel::Negative,
                 "bw" => ColorModel::NegativeBW,
                 "slide" => ColorModel::Slide,
-                other => return Err(format!("modèle couleur inconnu : {other}").into()),
+                other => return Err(format!("unknown color model: {other}").into()),
             };
             let wb = match wb.as_str() {
                 "dynamic" => WBMode::Dynamic,
@@ -139,7 +139,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 "midtone" => WBMode::Midtone,
                 "shadow" => WBMode::Shadow,
                 "highlight" => WBMode::Highlight,
-                other => return Err(format!("WB inconnu : {other}").into()),
+                other => return Err(format!("unknown WB: {other}").into()),
             };
             let tone = match tone.as_str() {
                 "print" => TonePreset::Print,
@@ -147,23 +147,23 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 "cinematic" => TonePreset::Cinematic,
                 "deep" => TonePreset::Deep,
                 "linear" => TonePreset::Linear,
-                other => return Err(format!("courbe tonale inconnue : {other}").into()),
+                other => return Err(format!("unknown tone curve: {other}").into()),
             };
             let profile = match film.as_str() {
                 "none" => None,
-                id => Some(film_profile(id).ok_or(format!("profil film inconnu : {id}"))?),
+                id => Some(film_profile(id).ok_or(format!("unknown film profile: {id}"))?),
             };
             let inversion = match invert.as_str() {
                 "density" => InversionMode::Density,
                 "linear" => InversionMode::Linear,
-                other => return Err(format!("domaine d'inversion inconnu : {other}").into()),
+                other => return Err(format!("unknown inversion domain: {other}").into()),
             };
             let retouch = match &preset {
                 Some(path) => {
                     let bytes = std::fs::read(path)?;
                     let parsed = curve_core::parse_preset(&String::from_utf8_lossy(&bytes))?;
                     for feature in &parsed.ignored {
-                        eprintln!("preset : réglage non pris en charge : {feature}");
+                        eprintln!("preset: unsupported setting: {feature}");
                     }
                     parsed.retouch
                 }
@@ -189,7 +189,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             let img = match curve_io::load_rgb16(&input) {
                 Ok(img) => img,
                 Err(e) => {
-                    eprintln!("échec décodage : {e}");
+                    eprintln!("decode failed: {e}");
                     std::process::exit(1);
                 }
             };

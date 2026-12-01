@@ -1,4 +1,4 @@
-//! curve-core : pipeline de conversion négatif -> positif, sans IO.
+//! curve-core: negative -> positive conversion pipeline, no IO.
 
 pub mod heal;
 pub mod image;

@@ -1,4 +1,4 @@
-//! Bench de vitesse de la dématisation : mosaic f32 Bayer 26 Mpx.
+//! Demosaic speed benchmark: 26 Mpx Bayer f32 mosaic.
 
 use curve_io::raw::{build_interp_plan, demosaic_window};
 use std::time::Instant;
@@ -6,7 +6,7 @@ use std::time::Instant;
 static PATTERN: [[usize; 2]; 2] = [[0, 1], [1, 2]];
 
 fn main() {
-    let (w, h) = (6240usize, 4160usize); // ~26 Mpx, taille typique RAF
+    let (w, h) = (6240usize, 4160usize); // ~26 Mpx, typical RAF size
     let n = w * h;
     println!("mosaic {}x{} ({} Mpx)", w, h, n / 1_000_000);
 
