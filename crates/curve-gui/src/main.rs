@@ -272,6 +272,8 @@ struct CurveApp {
     spot_img: Option<Image3>,
     spot_tex: Option<egui::TextureHandle>,
     spot_dirty: bool,
+    /// Taille (px) du dernier aperçu calculé : il grandit avec le zoom.
+    cur_edge: u32,
 }
 
 impl CurveApp {
@@ -333,6 +335,7 @@ impl CurveApp {
             spot_img: None,
             spot_tex: None,
             spot_dirty: false,
+            cur_edge: PREVIEW_EDGE,
         }
     }
 
@@ -421,12 +424,12 @@ impl CurveApp {
         self.spot_img = None;
         self.spot_tex = None;
         self.spot_dirty = false;
-        self.zoom = 1.0;
-        self.pan = egui::Vec2::ZERO;
     }
 
     fn enter_spot_mode(&mut self) {
         self.reset_spot_view();
+        self.zoom = 1.0;
+        self.pan = egui::Vec2::ZERO;
         self.spot_mode = true;
         if self.view != View::Positive {
             self.view = View::Positive;
@@ -435,6 +438,8 @@ impl CurveApp {
 
     fn exit_spot_mode(&mut self) {
         self.reset_spot_view();
+        self.zoom = 1.0;
+        self.pan = egui::Vec2::ZERO;
         self.dirty = true; // l'aperçu normal reprend, avec les points corrigés
     }
 
@@ -489,33 +494,41 @@ impl CurveApp {
         }
     }
 
+    /// Zoom (molette, autour du pointeur) et déplacement de l'image. Retourne le rectangle
+    /// de l'image à l'écran. `pan_primary` : le glisser du bouton principal déplace l'image
+    /// (sinon, bouton du milieu seulement, pour ne pas gêner le tracé du recadrage).
+    fn view_transform(&mut self, ctx: &egui::Context, resp: &egui::Response, fit: egui::Rect, pan_primary: bool) -> egui::Rect {
+        let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+        if scroll != 0.0 && resp.hovered() {
+            if let Some(p) = ctx.pointer_hover_pos() {
+                let old = self.zoom;
+                self.zoom = (old * (1.0 + scroll * 0.0015)).clamp(1.0, 12.0);
+                let k = self.zoom / old;
+                let center = fit.center() + self.pan;
+                self.pan = (p - (p - center) * k) - fit.center();
+            }
+        }
+        let button = if pan_primary { egui::PointerButton::Primary } else { egui::PointerButton::Middle };
+        if resp.dragged_by(button) {
+            self.pan += resp.drag_delta();
+        }
+        if pan_primary && resp.double_clicked() {
+            self.zoom = 1.0;
+        }
+        if self.zoom <= 1.001 {
+            self.zoom = 1.0;
+            self.pan = egui::Vec2::ZERO;
+        }
+        egui::Rect::from_center_size(fit.center() + self.pan, fit.size() * self.zoom)
+    }
+
     /// Zone centrale en mode pinceau : zoom (molette), déplacement (glisser), clic pour corriger.
     fn spot_canvas(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, area: egui::Rect) {
         self.ensure_spot_view(ctx);
         let Some(tex) = self.spot_tex.clone() else { return };
         let fit = fit_rect(area, tex.size_vec2(), 28.0);
         let resp = ui.allocate_rect(area, egui::Sense::click_and_drag());
-
-        // zoom autour du pointeur
-        let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
-        if scroll != 0.0 && resp.hovered() {
-            if let Some(p) = ctx.pointer_hover_pos() {
-                let old = self.zoom;
-                self.zoom = (old * (1.0 + scroll * 0.0015)).clamp(1.0, 24.0);
-                let k = self.zoom / old;
-                let center = fit.center() + self.pan;
-                let new_center = p - (p - center) * k;
-                self.pan = new_center - fit.center();
-            }
-        }
-        if resp.dragged() {
-            self.pan += resp.drag_delta();
-        }
-        if self.zoom <= 1.001 {
-            self.zoom = 1.0;
-            self.pan = egui::Vec2::ZERO;
-        }
-        let rect = egui::Rect::from_center_size(fit.center() + self.pan, fit.size() * self.zoom);
+        let rect = self.view_transform(ctx, &resp, fit, true);
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, CANVAS);
         painter.image(
@@ -631,7 +644,20 @@ impl CurveApp {
         }
     }
 
+    /// Côté de l'aperçu : assez grand pour rester net quand on zoome, sans ralentir les curseurs en vue entière.
+    fn preview_edge(&self) -> u32 {
+        if self.zoom <= 1.5 {
+            PREVIEW_EDGE
+        } else if self.zoom <= 3.5 {
+            1800
+        } else {
+            3000
+        }
+    }
+
     fn refresh_preview(&mut self, ctx: &egui::Context) {
+        let edge = self.preview_edge();
+        self.cur_edge = edge;
         let full = match &self.full {
             Some(f) => f.clone(),
             None => return,
@@ -643,9 +669,9 @@ impl CurveApp {
         let th = match self.crop.filter(|_| !self.crop_mode) {
             Some(c) => {
                 let cr = curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y };
-                curve_io::thumbnail_rgb16(&curve_io::crop_rgb16(&full, cr), PREVIEW_EDGE)
+                curve_io::thumbnail_rgb16(&curve_io::crop_rgb16(&full, cr), edge)
             }
-            None => curve_io::thumbnail_rgb16(&full, PREVIEW_EDGE),
+            None => curve_io::thumbnail_rgb16(&full, edge),
         };
         let n = (th.w as usize) * (th.h as usize);
 
@@ -958,6 +984,8 @@ impl CurveApp {
         self.current = i;
         self.spots = self.docs[i].spots.clone();
         self.reset_spot_view();
+        self.zoom = 1.0;
+        self.pan = egui::Vec2::ZERO;
         self.tab = if self.docs[i].origin.is_some() { Tab::Retouche } else { Tab::Conversion };
         self.suggestion = suggestion;
         self.full = Some(full);
@@ -1499,7 +1527,7 @@ impl CurveApp {
         ui.label(egui::RichText::new("La retouche s'applique à une image, pas au fichier RAW.").color(TEXT));
         ui.add_space(4.0);
         ui.label(
-            egui::RichText::new("Réglez d'abord la conversion dans l'onglet Négatif, puis générez un JPG : il s'ouvre ici pour être retouché.")
+            egui::RichText::new("Réglez d'abord la conversion dans l'onglet Négatif, puis générez un JPG : il s'ouvre ici pour être retouché. Le pinceau correcteur (poussières) est disponible à ce moment-là.")
                 .small()
                 .color(MUTED),
         );
@@ -1515,6 +1543,49 @@ impl CurveApp {
     }
 
     fn retouche_sections(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Pinceau correcteur", true, |ui| {
+            let w = ui.available_width();
+            let label = if self.spot_mode { "TERMINER" } else { "ACTIVER LE PINCEAU" };
+            let mut btn = egui::Button::new(egui::RichText::new(label).strong().color(TEXT))
+                .stroke(egui::Stroke::new(1.0, BORDER_STRONG))
+                .min_size(egui::vec2(w, 30.0));
+            btn = btn.fill(if self.spot_mode { ACCENT_DIM } else { CONTROL });
+            if ui
+                .add_enabled(!self.crop_mode && !self.busy, btn)
+                .on_hover_text("Corrige les poussières : un clic par point, clic droit pour retirer")
+                .clicked()
+            {
+                if self.spot_mode {
+                    self.exit_spot_mode();
+                } else {
+                    self.enter_spot_mode();
+                }
+            }
+            if self.spot_mode {
+                nlp_slider(ui, "Taille", &mut self.brush, 3.0..=60.0, 12.0, 0, false);
+                ui.horizontal(|ui| {
+                    if ui.small_button("Annuler le dernier").clicked() {
+                        self.undo_spot();
+                    }
+                    if ui.small_button("Tout effacer").clicked() {
+                        self.clear_spots();
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("Clic : corriger · clic droit : retirer · molette : zoom · glisser : déplacer")
+                        .small()
+                        .color(MUTED),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new("Zoomez, puis cliquez sur une poussière pour la corriger.").small().color(MUTED),
+                );
+            }
+            if !self.spots.is_empty() {
+                ui.label(egui::RichText::new(format!("{} point(s) corrigé(s)", self.spots.len())).small().color(MUTED));
+            }
+        });
+
         section(ui, "Preset", true, |ui| {
             let current = self.preset_sel.clone();
             let modified = match &current {
@@ -1778,41 +1849,25 @@ impl CurveApp {
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(6.0);
-                let positive = self.is_positive();
-                let label = if self.spot_mode { "Terminer" } else { "Pinceau correcteur" };
-                let tip = if positive {
-                    "Clic sur une poussière pour la corriger · molette : zoom · glisser : déplacer · clic droit : retirer"
-                } else {
-                    "Disponible sur l'image JPG : générez-la depuis l'onglet Négatif"
-                };
-                let mut brush_btn = egui::Button::new(label);
-                if self.spot_mode {
-                    brush_btn = brush_btn.fill(ACCENT_DIM);
-                }
-                if ui
-                    .add_enabled(loaded && positive && !self.crop_mode && !self.busy, brush_btn)
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    if self.spot_mode {
-                        self.exit_spot_mode();
-                    } else {
-                        self.enter_spot_mode();
-                    }
-                }
-                if self.spot_mode {
-                    ui.label(egui::RichText::new("Taille").small().color(MUTED));
-                    ui.add(egui::Slider::new(&mut self.brush, 3.0..=60.0).show_value(false));
-                    if ui.small_button("Annuler le dernier").clicked() {
-                        self.undo_spot();
-                    }
-                    if ui.small_button("Tout effacer").clicked() {
-                        self.clear_spots();
-                    }
-                    if ui.small_button("Vue entière").clicked() {
-                        self.zoom = 1.0;
+                if ui.add_enabled(loaded, egui::Button::new("-")).on_hover_text("Dézoomer (molette)").clicked() {
+                    self.zoom = (self.zoom / 1.5).max(1.0);
+                    if self.zoom <= 1.0 {
                         self.pan = egui::Vec2::ZERO;
                     }
+                }
+                if ui.add_enabled(loaded, egui::Button::new("+")).on_hover_text("Zoomer (molette)").clicked() {
+                    self.zoom = (self.zoom * 1.5).min(12.0);
+                }
+                if ui
+                    .add_enabled(loaded, egui::Button::new("Ajuster"))
+                    .on_hover_text("Afficher l'image entière (double-clic)")
+                    .clicked()
+                {
+                    self.zoom = 1.0;
+                    self.pan = egui::Vec2::ZERO;
+                }
+                if self.zoom > 1.0 {
+                    ui.label(egui::RichText::new(format!("×{:.1}", self.zoom)).small().color(MUTED));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -1873,11 +1928,21 @@ impl CurveApp {
                         egui::Rect::from_min_max(area.min, egui::pos2(area.center().x, area.max.y)),
                         egui::Rect::from_min_max(egui::pos2(area.center().x, area.min.y), area.max),
                     );
+                    // une seule réponse pour toute la zone ; le zoom et le déplacement s'appliquent aux deux côtés
+                    let resp = ui.allocate_rect(area, egui::Sense::click_and_drag());
+                    let fit_left = fit_rect(left, neg.size_vec2(), 28.0);
+                    let rect_left = self.view_transform(ctx, &resp, fit_left, true);
                     for (half, tex, label) in [(left, &neg, "ORIGINAL"), (right, &pos, "CONVERTI")] {
-                        let rect = fit_rect(half, tex.size_vec2(), 28.0);
-                        painter.rect_filled(rect.expand(1.5), 0.0, egui::Color32::from_rgb(44, 46, 52));
-                        painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
-                        chip(&painter, rect.left_bottom() + egui::vec2(8.0, -8.0), label, egui::Align2::LEFT_BOTTOM);
+                        let fit = fit_rect(half, tex.size_vec2(), 28.0);
+                        let rect = if half == left {
+                            rect_left
+                        } else {
+                            egui::Rect::from_center_size(fit.center() + self.pan, fit.size() * self.zoom)
+                        };
+                        let clipped = painter.with_clip_rect(half);
+                        clipped.rect_filled(rect.expand(1.5), 0.0, egui::Color32::from_rgb(44, 46, 52));
+                        clipped.image(tex.id(), rect, uv, egui::Color32::WHITE);
+                        chip(&painter, half.left_bottom() + egui::vec2(8.0, -8.0), label, egui::Align2::LEFT_BOTTOM);
                     }
                 }
                 return;
@@ -1889,13 +1954,15 @@ impl CurveApp {
             if tsz.x <= 0.0 || tsz.y <= 0.0 {
                 return;
             }
-            let rect = fit_rect(area, tsz, 28.0);
+            let fit = fit_rect(area, tsz, 28.0);
+            let resp = ui.allocate_rect(area, egui::Sense::click_and_drag());
+            let rect = self.view_transform(ctx, &resp, fit, !self.crop_mode);
+            let painter = painter.with_clip_rect(area);
             painter.rect_filled(rect.expand(1.5), 0.0, egui::Color32::from_rgb(44, 46, 52));
             painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
 
             // tracé du recadrage
             if self.crop_mode {
-                let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
                 // curseur : poignée, déplacement ou nouveau tracé
                 let icon_for = |kind: &CropHit| match kind {
                     CropHit::Handle(i) => match i {
@@ -1916,7 +1983,7 @@ impl CurveApp {
                 } else if let Some(hover) = ctx.pointer_hover_pos().filter(|p| rect.expand(12.0).contains(*p)) {
                     ctx.set_cursor_icon(icon_for(&crop_hit(rect, self.crop, hover)));
                 }
-                if resp.drag_started() {
+                if resp.drag_started() && ctx.input(|i| i.pointer.primary_down()) {
                     if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                         let n = pos_to_norm(rect, origin);
                         self.crop_drag = Some(match (crop_hit(rect, self.crop, origin), self.crop) {
@@ -2737,6 +2804,9 @@ impl eframe::App for CurveApp {
             }
         }
 
+        if self.full.is_some() && !self.spot_mode && self.preview_edge() != self.cur_edge {
+            self.dirty = true; // le zoom a franchi un palier : nouvel aperçu plus net
+        }
         if self.dirty {
             // l'aperçu ne doit jamais tuer l'application : panic isolée
             curve_io::log("refresh preview : début");
