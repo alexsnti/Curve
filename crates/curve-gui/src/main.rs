@@ -15,7 +15,7 @@ use std::time::Duration;
 use eframe::egui;
 
 use curve_core::{
-    compose_luts, film_profile, AutoTone, ColorModel, ConvertNegative, ConvertOptions, EncodeOutput, FilmProfile,
+    compose_luts, film_profile, AutoTone, ColorModel, ConvertNegative, ConvertOptions, EncodeOutput, FilmAnalysis, FilmProfile,
     Image3, InversionMode, LAST_ANALYSIS, Linearize, Pipeline, SCANNER_PRESETS, ToneCurveApply,
     TonePreset, WBMode, FILM_PROFILES,
 };
@@ -111,6 +111,50 @@ struct RenderJob {
     retouch: Retouch,
     spots: Vec<Spot>,
     crop: Option<egui::Rect>,
+    /// Film analysis shared by every preview size of the same image.
+    analysis: AnalysisCache,
+}
+
+/// What the film analysis depends on: the reduced image and four settings.
+type AnalysisKey = (usize, u32, bool, u32, u32);
+type AnalysisCache = Arc<std::sync::Mutex<Option<(AnalysisKey, Option<FilmAnalysis>)>>>;
+
+/// Film analysis of the kept area (`src`, already cropped). It is always measured on
+/// the same reduced image, so the preview at every zoom level and the export share
+/// their black and white points, and a slider that doesn't affect it costs nothing.
+fn film_analysis(src: &Rgb16, opts: &ConvertOptions) -> Option<FilmAnalysis> {
+    if opts.color_model != ColorModel::Negative {
+        return None;
+    }
+    let th = if src.w.max(src.h) <= PREVIEW_EDGE { src.clone() } else { curve_io::thumbnail_rgb16(src, PREVIEW_EDGE) };
+    let mut img = Image3::from_rgb16(th.w, th.h, &th.data);
+    Pipeline::new().push(Box::new(Linearize { gamma_in: opts.gamma_in })).execute(&mut img);
+    Some(curve_core::analyze(&img, opts))
+}
+
+fn cached_film_analysis(cache: &AnalysisCache, src: &Rgb16, opts: &ConvertOptions) -> Option<FilmAnalysis> {
+    if opts.color_model != ColorModel::Negative {
+        return None;
+    }
+    let key: AnalysisKey = (
+        src as *const Rgb16 as usize,
+        opts.gamma_in.to_bits(),
+        opts.detect_border,
+        opts.white_q.to_bits(),
+        opts.black_q.to_bits(),
+    );
+    if let Ok(guard) = cache.lock() {
+        if let Some((k, a)) = guard.as_ref() {
+            if *k == key {
+                return a.clone();
+            }
+        }
+    }
+    let a = film_analysis(src, opts);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((key, a.clone()));
+    }
+    a
 }
 
 /// Computed preview: RGBA pixels of the negative and the positive, histogram of the positive.
@@ -122,16 +166,25 @@ struct Rendered {
     hist: Box<[[f32; HIST_BINS]; 3]>,
 }
 
-/// Computes the preview of an image at size `edge` (longest side, in pixels).
-fn render_preview(full: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
+/// Longest side of the cached preview source (see `CurveApp::preview_source`).
+const SOURCE_EDGE: u32 = 3000;
+
+/// Kept area of the full image (crop applied) reduced to `edge`.
+fn cropped_thumbnail(full: &Rgb16, crop: Option<egui::Rect>, edge: u32) -> Rgb16 {
     // crop BEFORE thumbnail AND analysis: the analyzed image is the kept area
-    let th = match job.crop {
+    match crop {
         Some(c) => {
             let cr = curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y };
             curve_io::thumbnail_rgb16(&curve_io::crop_rgb16(full, cr), edge)
         }
         None => curve_io::thumbnail_rgb16(full, edge),
-    };
+    }
+}
+
+/// Computes the preview at size `edge` (longest side, in pixels) from `src`, the kept
+/// area already cropped (the crop in `job` only places the dust spots).
+fn render_preview(src: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
+    let th = if src.w.max(src.h) <= edge { src.clone() } else { curve_io::thumbnail_rgb16(src, edge) };
     let (w, h) = (th.w as usize, th.h as usize);
     let n = w * h;
 
@@ -150,9 +203,10 @@ fn render_preview(full: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
         Pipeline::new().push(Box::new(RetouchApply { settings: job.retouch.clone() })).execute(&mut img);
     } else {
         let opts = job.opts;
+        let analysis = cached_film_analysis(&job.analysis, src, &opts);
         Pipeline::new()
             .push(Box::new(Linearize { gamma_in: opts.gamma_in }))
-            .push(Box::new(ConvertNegative { opts }))
+            .push(Box::new(ConvertNegative { opts, analysis }))
             .push(Box::new(ToneCurveApply { luts: compose_luts(job.film, job.tone) }))
             .push(Box::new(AutoTone))
             .push(Box::new(EncodeOutput))
@@ -281,6 +335,8 @@ enum JobResult {
     Loaded { path: PathBuf, full: Rgb16, load_secs: f32 },
     /// High-resolution preview computed in the background (None: the computation failed).
     HiRes { gen: u64, edge: u32, rendered: Option<Rendered> },
+    /// Standard preview computed off the UI thread, with the source it was made from.
+    Preview { src: Arc<Rgb16>, rendered: Option<Rendered> },
     /// JPG generated from a negative: to be opened as a positive image.
     Generated { path: PathBuf, origin: PathBuf },
     Analyzed { text: String },
@@ -348,6 +404,11 @@ struct CurveApp {
     spot_dirty: bool,
     /// Number of the current preview: changes on every recomputation.
     render_gen: u64,
+    /// Cache of `preview_source`: (full image, crop, reduced kept area).
+    preview_src: Option<(Arc<Rgb16>, Option<egui::Rect>, Arc<Rgb16>)>,
+    analysis_cache: AnalysisCache,
+    /// A standard preview is being computed.
+    preview_busy: bool,
     /// High-resolution preview (generation, size, negative, positive), valid for `render_gen`.
     hires: Option<(u64, u32, egui::TextureHandle, egui::TextureHandle)>,
     hires_busy: bool,
@@ -417,6 +478,9 @@ impl CurveApp {
             spot_tex: None,
             spot_dirty: false,
             render_gen: 0,
+            preview_src: None,
+            analysis_cache: Arc::new(std::sync::Mutex::new(None)),
+            preview_busy: false,
             hires: None,
             hires_busy: false,
             last_change: std::time::Instant::now(),
@@ -461,6 +525,7 @@ impl CurveApp {
             spots: self.spots.clone(),
             // while drawing the crop, the ENTIRE image is shown so it can be drawn
             crop: self.crop.filter(|_| !self.crop_mode),
+            analysis: self.analysis_cache.clone(),
         }
     }
 
@@ -486,7 +551,7 @@ impl CurveApp {
     /// Starts, off the UI thread, a finer preview when the image is zoomed in.
     /// It is only requested once the zoom and settings have settled.
     fn maybe_request_hires(&mut self, ctx: &egui::Context) {
-        if self.spot_mode || self.dirty || self.hires_busy {
+        if self.spot_mode || self.dirty || self.preview_busy || self.hires_busy {
             return;
         }
         let Some(full) = self.full.clone() else { return };
@@ -503,9 +568,14 @@ impl CurveApp {
             return;
         }
         self.hires_busy = true;
+        let src = if want <= SOURCE_EDGE { self.preview_source() } else { None };
         let (job, gen, tx, ctx) = (self.render_job(), self.render_gen, self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let rendered = std::panic::catch_unwind(|| render_preview(&full, &job, want)).ok();
+            let rendered = std::panic::catch_unwind(|| match src {
+                Some(src) => render_preview(&src, &job, want),
+                None => render_preview(&cropped_thumbnail(&full, job.crop, want), &job, want),
+            })
+            .ok();
             let _ = tx.send(JobResult::HiRes { gen, edge: want, rendered });
             ctx.request_repaint();
         });
@@ -777,9 +847,45 @@ impl CurveApp {
     }
 
     /// Immediate preview at base size: it stays fast whatever the zoom.
-    fn refresh_preview(&mut self, ctx: &egui::Context) {
-        let Some(full) = self.full.clone() else { return };
-        let r = render_preview(&full, &self.render_job(), PREVIEW_EDGE);
+    /// Kept area reduced to `SOURCE_EDGE`, rebuilt only when the image or the crop
+    /// changes: moving a slider no longer re-reads the 24 Mpx image.
+    fn preview_source(&mut self) -> Option<Arc<Rgb16>> {
+        let full = self.full.clone()?;
+        // while drawing the crop, the ENTIRE image is shown so it can be drawn
+        let crop = self.crop.filter(|_| !self.crop_mode);
+        if let Some((f, c, src)) = &self.preview_src {
+            if Arc::ptr_eq(f, &full) && *c == crop {
+                return Some(src.clone());
+            }
+        }
+        let src = Arc::new(cropped_thumbnail(&full, crop, SOURCE_EDGE));
+        self.preview_src = Some((full, crop, src.clone()));
+        // a new source may reuse the address of the old one: forget its analysis
+        if let Ok(mut guard) = self.analysis_cache.lock() {
+            *guard = None;
+        }
+        Some(src)
+    }
+
+    /// Starts the preview render on a worker thread: at most one at a time. Settings
+    /// changed meanwhile leave `dirty` set, and the next render starts when this one lands.
+    fn request_preview(&mut self, ctx: &egui::Context) {
+        if self.preview_busy {
+            return;
+        }
+        let Some(src) = self.preview_source() else { return };
+        self.dirty = false;
+        self.preview_busy = true;
+        let (job, tx, ctx) = (self.render_job(), self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            // the preview must never kill the application: isolated panic
+            let rendered = std::panic::catch_unwind(|| render_preview(&src, &job, PREVIEW_EDGE)).ok();
+            let _ = tx.send(JobResult::Preview { src, rendered });
+            ctx.request_repaint();
+        });
+    }
+
+    fn show_preview(&mut self, ctx: &egui::Context, r: Rendered) {
         self.preview_neg = Some(ctx.load_texture(
             "curve-negative",
             egui::ColorImage::from_rgba_unmultiplied([r.w, r.h], &r.neg),
@@ -795,7 +901,9 @@ impl CurveApp {
         self.render_gen += 1;
         self.hires = None;
         self.last_change = std::time::Instant::now();
-        self.dirty = false;
+        if let Ok(info) = LAST_ANALYSIS.lock() {
+            self.analysis_info = info.clone();
+        }
     }
 
     fn open_dialog(&mut self) {
@@ -844,7 +952,13 @@ impl CurveApp {
                 // isolated RAW decoding: a subprocess can neither block nor kill the GUI
                 std::panic::catch_unwind(|| decode_raw_via_subprocess(&path))
             } else {
-                std::panic::catch_unwind(|| curve_io::load_rgb16(&path).map_err(|e| format!("{e}")))
+                // TIFF/JPEG in-process; anything else (e.g. a RAW renamed .tif) goes to the
+                // isolated decoder rather than the in-process RAW fallback
+                std::panic::catch_unwind(|| {
+                    curve_io::load_standard(&path).or_else(|e| {
+                        decode_raw_via_subprocess(&path).map_err(|rl| format!("unsupported format ({e}), tried RAW: {rl}"))
+                    })
+                })
             };
             let load_secs = t0.elapsed().as_secs_f32();
             curve_io::log(&format!(
@@ -1194,14 +1308,17 @@ impl CurveApp {
                 Ok(mut p) => {
                     if let (Some(dir), Some(file)) = (presets_dir(), path.file_name()) {
                         let _ = std::fs::create_dir_all(&dir);
-                        let dest = dir.join(file);
+                        let dest = unique_preset_path(&dir, file, &path);
                         // never copy a file onto itself (truncation)
-                        if dest != path && std::fs::copy(&path, &dest).is_ok() {
+                        if dest == path || std::fs::copy(&path, &dest).is_ok() {
                             p.path = dest;
                         }
                     }
                     if !p.ignored.is_empty() {
                         notes.push(tf("“{0}”: not supported: {1}", &[p.name.clone(), p.ignored.iter().map(|x| t(x)).collect::<Vec<_>>().join(", ")]));
+                    }
+                    for old in self.presets.iter().filter(|q| q.name == p.name && q.path != p.path) {
+                        remove_owned_preset_file(&old.path);
                     }
                     self.presets.retain(|q| q.name != p.name);
                     self.presets.push(p);
@@ -1431,7 +1548,7 @@ impl CurveApp {
         }
         if let Some(i) = remove {
             let p = self.presets.remove(i);
-            let _ = std::fs::remove_file(&p.path);
+            remove_owned_preset_file(&p.path);
             // images that used it keep their settings, with no assigned preset
             if self.preset_sel.as_deref() == Some(p.name.as_str()) {
                 self.preset_sel = None;
@@ -2750,7 +2867,35 @@ fn decode_text(bytes: &[u8]) -> String {
     }
 }
 
+/// Destination in the presets folder: keeps the file name, adds -2, -3… when another
+/// file already has it. Returns `src` itself when it already lives there.
+fn unique_preset_path(dir: &std::path::Path, file: &std::ffi::OsStr, src: &std::path::Path) -> PathBuf {
+    let first = dir.join(file);
+    if first == src || !first.exists() {
+        return first;
+    }
+    let f = std::path::Path::new(file);
+    let stem = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = f.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2..1000).map(|i| dir.join(format!("{stem}-{i}{ext}"))).find(|p| !p.exists()).unwrap_or(first)
+}
+
+/// Deletes a preset file only if it is inside Curve's presets folder: removing a
+/// preset from the list must never delete the user's original file.
+fn remove_owned_preset_file(path: &std::path::Path) {
+    if let Some(dir) = presets_dir() {
+        if path.parent() == Some(dir.as_path()) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn read_preset_file(path: &std::path::Path) -> Result<UserPreset, String> {
+    // UTF-16 presets take twice the bytes of the text limit
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if size > 2 * curve_core::MAX_PRESET_BYTES as u64 {
+        return Err("File too large to be a Lightroom preset.".into());
+    }
     let bytes = std::fs::read(path).map_err(|e| tf("can't read the file ({0})", &[e.to_string()]))?;
     let parsed = parse_preset(&decode_text(&bytes))?;
     let name = parsed
@@ -2908,6 +3053,16 @@ impl eframe::App for CurveApp {
                     };
                     self.start_next();
                 }
+                JobResult::Preview { src, rendered } => {
+                    self.preview_busy = false;
+                    // rendered for an image or a crop that is no longer shown: start over
+                    let current = self.preview_src.as_ref().map_or(false, |(_, _, s)| Arc::ptr_eq(s, &src));
+                    match rendered {
+                        Some(r) if current && self.full.is_some() => self.show_preview(ctx, r),
+                        Some(_) => self.dirty = true,
+                        None => curve_io::log("preview: render failed"),
+                    }
+                }
                 JobResult::HiRes { gen, edge, rendered } => {
                     self.hires_busy = false;
                     // a result computed for old settings is simply discarded
@@ -2962,13 +3117,7 @@ impl eframe::App for CurveApp {
         }
 
         if self.dirty {
-            // the preview must never kill the application: isolated panic
-            curve_io::log("refresh preview: start");
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.refresh_preview(ctx)));
-            curve_io::log("refresh preview: end");
-            if let Ok(info) = LAST_ANALYSIS.lock() {
-                self.analysis_info = info.clone();
-            }
+            self.request_preview(ctx);
         }
         self.maybe_request_hires(ctx);
         if self.busy {
@@ -2986,33 +3135,42 @@ fn decode_raw_via_subprocess(p: &std::path::Path) -> Result<Rgb16, String> {
         // binary missing (partial build): falls back to in-process loading
         return curve_io::load_rgb16(p).map_err(|e| format!("{e}"));
     }
-    let out = p.with_extension(format!("curve-{}", std::process::id()));
+    // transfer file in Curve's own temp folder (cleared at startup), with a name nobody
+    // can guess in advance; the decoder refuses to write over an existing file
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = generated_dir().join("decode");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out = dir.join(format!("{}-{nanos:x}-{seq}.nfrw", std::process::id()));
     let mut cmd = std::process::Command::new(&exe);
-    cmd.args(["decode-raw", p.to_string_lossy().as_ref(), "--out", out.to_string_lossy().as_ref()])
-        .stderr(std::process::Stdio::piped());
+    cmd.arg("decode-raw").arg("--out").arg(&out).arg("--").arg(p).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no flashing console
     }
     let mut child = cmd.spawn().map_err(|e| tf("starting the decoder: {0}", &[e.to_string()]))?;
-    let mut stderr_pipe = child.stderr.take();
+    // read stderr while the decoder runs, so a full pipe can never block it
+    let stderr_reader = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut txt = String::new();
+            let _ = s.read_to_string(&mut txt);
+            txt
+        })
+    });
 
     let t0 = std::time::Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let mut err_txt = String::new();
-                if let Some(s) = stderr_pipe.as_mut() {
-                    use std::io::Read;
-                    let _ = s.read_to_string(&mut err_txt);
-                }
+                let err_txt = stderr_reader.and_then(|h| h.join().ok()).unwrap_or_default();
                 curve_io::log(&format!(
                     "subprocess done: {}; stderr: {}",
                     status,
                     if err_txt.trim().is_empty() { "(empty)" } else { err_txt.trim() }
                 ));
-                let _ = stderr_pipe;
                 if !status.success() {
                     let _ = std::fs::remove_file(&out);
                     return Err(format!(
@@ -3028,7 +3186,7 @@ fn decode_raw_via_subprocess(p: &std::path::Path) -> Result<Rgb16, String> {
                     let _ = std::fs::remove_file(&out);
                     return Err(t("decoding aborted after 90 s (decoder stuck)").to_string());
                 }
-                std::thread::sleep(std::time::Duration::from_millis(120));
+                std::thread::sleep(std::time::Duration::from_millis(15));
             }
             Err(e) => return Err(tf("waiting for the decoder: {0}", &[e.to_string()])),
         }
@@ -3087,10 +3245,12 @@ fn export_sync(
         Some(c) => curve_io::crop_rgb16(full, c),
         None => full.clone(),
     };
+    // measured on the same reduced image as the preview: what you export is what you saw
+    let analysis = film_analysis(&curve_io::thumbnail_rgb16(&src, SOURCE_EDGE), &opts);
     let mut img = Image3::from_rgb16(src.w, src.h, &src.data);
     Pipeline::new()
         .push(Box::new(Linearize { gamma_in: opts.gamma_in }))
-        .push(Box::new(ConvertNegative { opts }))
+        .push(Box::new(ConvertNegative { opts, analysis }))
         .push(Box::new(ToneCurveApply { luts: compose_luts(film, tone) }))
         .push(Box::new(AutoTone))
         .push(Box::new(EncodeOutput))

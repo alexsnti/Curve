@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../.."
 TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
 rustup target add "${TARGETS[@]}"
 for t in "${TARGETS[@]}"; do
-  cargo build --release -p curve-gui -p curve-cli --target "$t"
+  cargo build --release --locked -p curve-gui -p curve-cli --target "$t"
 done
 
 APP="dist/Curve.app"

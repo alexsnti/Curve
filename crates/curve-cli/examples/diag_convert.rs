@@ -127,7 +127,7 @@ fn main() {
     Pipeline::new()
         .push(Box::new(Linearize { gamma_in: 1.0 }))
         .push(Box::new(PreSaturation { amount: 1.0 }))
-        .push(Box::new(ConvertNegative { opts }))
+        .push(Box::new(ConvertNegative { opts, analysis: None }))
         .push(Box::new(ToneCurveApply { luts: compose_luts(None, TonePreset::Linear) }))
         .push(Box::new(EncodeOutput))
         .execute(&mut img);

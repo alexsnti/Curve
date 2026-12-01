@@ -23,7 +23,7 @@ fn main() {
     Pipeline::new()
         .push(Box::new(Linearize { gamma_in: 1.0 }))
         .push(Box::new(PreSaturation { amount: std::env::var("CURVE_PRESAT").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0) }))
-        .push(Box::new(ConvertNegative { opts }))
+        .push(Box::new(ConvertNegative { opts, analysis: None }))
         .push(Box::new(ToneCurveApply { luts: compose_luts(film_profile("generic"), TonePreset::Print) }))
         .push(Box::new(AutoTone))
         .push(Box::new(EncodeOutput))

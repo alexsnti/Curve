@@ -1,6 +1,7 @@
 //! Stage pipeline and negative -> positive conversions.
 
 use crate::image::Image3;
+use crate::stages::FilmAnalysis;
 use crate::stages::{
     analyze, dark_quantile_excluding_spike, luminance, slice_quantile, value_quantile, white_point_wb, zone_wb,
     ColorModel, ConvertOptions, InversionMode, LAST_ANALYSIS, WBMode,
@@ -60,9 +61,9 @@ impl Stage for Linearize {
         }
         let n = img.plane_len();
         img.data.par_chunks_mut(n).for_each(|plane| {
-            for v in plane.iter_mut() {
+            plane.par_iter_mut().for_each(|v| {
                 *v = v.clamp(0.0, 1.0).powf(self.gamma_in);
-            }
+            });
         });
     }
 }
@@ -88,10 +89,10 @@ impl Stage for PreSaturation {
             lum.par_iter_mut().enumerate().for_each(|(i, l)| *l = luminance(r[i], g[i], b[i]));
         }
         img.data.par_chunks_mut(n).for_each(|plane| {
-            for (v, l) in plane.iter_mut().zip(lum.iter()) {
+            plane.par_iter_mut().zip(lum.par_iter()).for_each(|(v, l)| {
                 *v = l + self.amount * (*v - l);
                 *v = v.clamp(0.0, 1.0);
-            }
+            });
         });
     }
 }
@@ -99,6 +100,10 @@ impl Stage for PreSaturation {
 /// Core conversion: border + densities + inversion + WB.
 pub struct ConvertNegative {
     pub opts: ConvertOptions,
+    /// Film analysis computed beforehand (color negatives). `None` analyzes the image
+    /// being converted. Passing one keeps a preview and its export on the same
+    /// black and white points, and skips the most expensive step.
+    pub analysis: Option<FilmAnalysis>,
 }
 
 impl Stage for ConvertNegative {
@@ -108,7 +113,7 @@ impl Stage for ConvertNegative {
 
     fn run(&self, img: &mut Image3) {
         match self.opts.color_model {
-            ColorModel::Negative => negative_convert(img, &self.opts),
+            ColorModel::Negative => negative_convert(img, &self.opts, self.analysis.as_ref()),
             ColorModel::NegativeBW => bw_convert(img, &self.opts),
             ColorModel::Slide => slide_convert(img, &self.opts),
         }
@@ -127,7 +132,12 @@ pub fn scene_log_range(d_min: f32, d_max: f32, film_gamma: f32) -> f32 {
 /// 10^(R·(x-1)), rescaled so that the film base gives an exact black.
 #[inline]
 pub fn density_to_scene(x: f32, log_range: f32) -> f32 {
-    let floor = 10f32.powf(-log_range);
+    density_to_scene_with(x, log_range, 10f32.powf(-log_range))
+}
+
+/// Same as [`density_to_scene`] with `floor = 10^(-log_range)` computed once by the caller.
+#[inline]
+fn density_to_scene_with(x: f32, log_range: f32, floor: f32) -> f32 {
     ((10f32.powf(log_range * (x - 1.0)) - floor) / (1.0 - floor)).clamp(0.0, 1.0)
 }
 
@@ -139,6 +149,7 @@ fn separate_and_expose(img: &mut Image3, separation: f32, log_range: f32) {
     let n = img.plane_len();
     let (rp, rest) = img.data.split_at_mut(n);
     let (gp, bp) = rest.split_at_mut(n);
+    let floor = 10f32.powf(-log_range);
     rp.par_iter_mut()
         .zip(gp.par_iter_mut())
         .zip(bp.par_iter_mut())
@@ -146,13 +157,16 @@ fn separate_and_expose(img: &mut Image3, separation: f32, log_range: f32) {
             let m = (*r + *g + *b) / 3.0;
             for v in [r, g, b] {
                 let x = (m + separation * (*v - m)).clamp(0.0, 1.0);
-                *v = density_to_scene(x, log_range);
+                *v = density_to_scene_with(x, log_range, floor);
             }
         });
 }
 
-fn negative_convert(img: &mut Image3, opts: &ConvertOptions) {
-    let a = analyze(img, opts);
+fn negative_convert(img: &mut Image3, opts: &ConvertOptions, analysis: Option<&FilmAnalysis>) {
+    let a = match analysis {
+        Some(a) => a.clone(),
+        None => analyze(img, opts),
+    };
     let n = img.plane_len();
     let log_range = scene_log_range(a.d_min[1], a.d_max[1], opts.film_gamma);
 
@@ -194,10 +208,10 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions) {
                     // linear in log(exposure), the scene light is
                     // the exponential of x (next pass, after separation).
                     let inv = 1.0 / (dmax - dmin);
-                    for v in plane.iter_mut() {
+                    plane.par_iter_mut().for_each(|v| {
                         let d = -v.clamp(1e-6, 1.0).log10();
                         *v = ((d - dmin) * inv).clamp(0.0, 1.0);
-                    }
+                    });
                 }
                 InversionMode::Linear => {
                     // NLP / LR curves approach: the inversion is linear in
@@ -206,11 +220,11 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions) {
                     let base_u = base_v.powf(1.0 / 2.2);
                     let black_u = black_v.powf(1.0 / 2.2);
                     let inv_span = 1.0 / (base_u - black_u).max(1e-4);
-                    for v in plane.iter_mut() {
+                    plane.par_iter_mut().for_each(|v| {
                         let u = v.clamp(0.0, 1.0).powf(1.0 / 2.2);
                         let x = ((base_u - u) * inv_span).clamp(0.0, 1.0);
                         *v = x.powf(2.2);
-                    }
+                    });
                 }
             }
         });
@@ -267,9 +281,9 @@ fn slide_convert(img: &mut Image3, opts: &ConvertOptions) {
     let n = img.plane_len();
     img.data.par_chunks_mut(n).enumerate().for_each(|(c, plane)| {
         let span = (hi[c] - lo[c]).max(0.01);
-        for v in plane.iter_mut() {
+        plane.par_iter_mut().for_each(|v| {
             *v = ((*v - lo[c]) / span).clamp(0.0, 1.0);
-        }
+        });
     });
 }
 
@@ -287,6 +301,9 @@ pub fn monotone_lut(points: &[(f32, f32)], n: usize) -> Vec<f32> {
     let m = points.len();
     if m == 0 {
         return (0..n).map(|i| i as f32 / (n - 1) as f32).collect();
+    }
+    if m == 1 {
+        return vec![points[0].1; n];
     }
     let mut dx = vec![0f32; m];
     let mut slope = vec![0f32; m];
@@ -438,14 +455,14 @@ impl Stage for ToneCurveApply {
 
     fn run(&self, img: &mut Image3) {
         let n = img.plane_len();
-        let luts = &self.luts;
+        let luts: Vec<Vec<f32>> = self.luts.iter().map(|l| l.iter().map(|y| y.powf(2.2)).collect()).collect();
         img.data.par_chunks_mut(n).enumerate().for_each(|(c, plane)| {
             let lut = &luts[c];
             let max = (LUT_SIZE - 1) as f32;
-            for v in plane.iter_mut() {
+            plane.par_iter_mut().for_each(|v| {
                 let x = (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * max).round() as usize;
-                *v = lut[x].powf(2.2);
-            }
+                *v = lut[x];
+            });
         });
     }
 }
@@ -480,9 +497,9 @@ impl Stage for AutoTone {
         let mean = mean.clamp(0.02, 0.85);
         let gamma = (2.2f32 * 0.5f32.ln() / mean.ln()).clamp(0.8, 1.1);
         img.data.par_chunks_mut(n).for_each(|plane| {
-            for v in plane.iter_mut() {
+            plane.par_iter_mut().for_each(|v| {
                 *v = v.clamp(0.0, 1.0).powf(gamma);
-            }
+            });
         });
     }
 }
@@ -497,9 +514,9 @@ impl Stage for EncodeOutput {
     fn run(&self, img: &mut Image3) {
         let n = img.plane_len();
         img.data.par_chunks_mut(n).for_each(|plane| {
-            for v in plane.iter_mut() {
+            plane.par_iter_mut().for_each(|v| {
                 *v = v.clamp(0.0, 1.0).powf(1.0 / 2.2);
-            }
+            });
         });
     }
 }
@@ -540,7 +557,7 @@ mod tests {
         let s_lo = 1.0 / 128.0; // 7 EV of scene
         let mut img = physical_negative(w, h, base_rows, s_lo);
         let opts = ConvertOptions { detect_border: false, auto_tone: false, ..Default::default() };
-        Pipeline::new().push(Box::new(ConvertNegative { opts })).execute(&mut img);
+        Pipeline::new().push(Box::new(ConvertNegative { opts, analysis: None })).execute(&mut img);
 
         let n = img.plane_len();
         let mut err = 0f64;
@@ -567,7 +584,7 @@ mod tests {
         let (w, h, base_rows) = (64usize, 8usize, 1usize);
         let mut img = physical_negative(w, h, base_rows, 1.0 / 128.0);
         let opts = ConvertOptions { detect_border: false, auto_tone: false, ..Default::default() };
-        Pipeline::new().push(Box::new(ConvertNegative { opts })).execute(&mut img);
+        Pipeline::new().push(Box::new(ConvertNegative { opts, analysis: None })).execute(&mut img);
         let n = img.plane_len();
         let y = 4;
         for x in 1..w {
@@ -602,7 +619,7 @@ mod tests {
             auto_tone: false,
             ..Default::default()
         };
-        Pipeline::new().push(Box::new(ConvertNegative { opts })).execute(&mut img);
+        Pipeline::new().push(Box::new(ConvertNegative { opts, analysis: None })).execute(&mut img);
         let y = 4;
         assert!(img.data[y * w + w - 1] > 0.8, "the densest must come out white");
         assert!(img.data[y * w + 1] < 0.05, "the least dense must come out black");

@@ -137,6 +137,7 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("lens profile", "profil d'objectif", "perfil de objetivo"),
     ("chromatic aberration", "aberrations chromatiques", "aberración cromática"),
     // --- status and messages
+    ("File too large to be a Lightroom preset.", "Fichier trop gros pour être un preset Lightroom.", "Archivo demasiado grande para ser un preset de Lightroom."),
     ("Not supported: {0}", "Non pris en charge : {0}", "No compatible: {0}"),
     ("No recognized Lightroom settings in this file.", "Aucun réglage Lightroom reconnu dans ce fichier.", "No se reconoce ningún ajuste de Lightroom en este archivo."),
     ("No file open.", "Aucun fichier ouvert.", "Ningún archivo abierto."),

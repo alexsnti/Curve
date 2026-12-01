@@ -7,6 +7,15 @@ members = [
     "crates/curve-gui",
 ]
 
+[profile.release]
+# one codegen unit + thin LTO: about 5-10 % faster for a longer release build
+lto = "thin"
+codegen-units = 1
+
+# dependencies (RAW decoder, image codecs) optimized even in debug builds
+[profile.dev.package."*"]
+opt-level = 3
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"

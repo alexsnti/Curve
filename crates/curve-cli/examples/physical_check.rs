@@ -40,7 +40,7 @@ fn main() {
         let mut im = img.clone();
         let opts = ConvertOptions { inversion: inv, wb: WBMode::None, detect_border: false, ..Default::default() };
         Pipeline::new()
-            .push(Box::new(ConvertNegative { opts }))
+            .push(Box::new(ConvertNegative { opts, analysis: None }))
             .push(Box::new(ToneCurveApply { luts: compose_luts(film_profile("generic"), TonePreset::Print) }))
             .push(Box::new(AutoTone))
             .push(Box::new(EncodeOutput))

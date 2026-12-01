@@ -38,7 +38,16 @@ pub fn log(msg: &str) {
     }
 }
 
-/// Loads an image as RGB16: TIFF/JPEG via `image`, RAW via `rawloader`.
+/// Loads a TIFF/JPEG/PNG with `image` only, never falling back to the RAW decoder.
+/// The GUI uses it so that a RAW file with a misleading extension is still decoded
+/// in the isolated subprocess.
+pub fn load_standard(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>> {
+    let rgb = image::open(path)?.into_rgb16();
+    let (w, h) = (rgb.width(), rgb.height());
+    Ok(Rgb16 { w, h, data: rgb.into_raw() })
+}
+
+/// Loads an image as RGB16: TIFF/JPEG via `image`, RAW via `rawler`.
 pub fn load_rgb16(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>> {
     let ext = path
         .extension()
@@ -120,17 +129,17 @@ pub fn rotate_rgb16(img: &Rgb16, quarter_turns_cw: u8) -> Rgb16 {
     }
     let (dw, dh) = if t == 2 { (w, h) } else { (h, w) };
     let mut data = vec![0u16; 3 * dw * dh];
-    for yd in 0..dh {
+    data.par_chunks_mut(3 * dw).enumerate().for_each(|(yd, row)| {
         for xd in 0..dw {
             let (xs, ys) = match t {
                 1 => (yd, h - 1 - xd),
                 2 => (w - 1 - xd, h - 1 - yd),
                 _ => (w - 1 - yd, xd),
             };
-            let (s, d) = (3 * (ys * w + xs), 3 * (yd * dw + xd));
-            data[d..d + 3].copy_from_slice(&img.data[s..s + 3]);
+            let s = 3 * (ys * w + xs);
+            row[3 * xd..3 * xd + 3].copy_from_slice(&img.data[s..s + 3]);
         }
-    }
+    });
     Rgb16 { w: dw as u32, h: dh as u32, data }
 }
 
@@ -138,12 +147,12 @@ pub fn rotate_rgb16(img: &Rgb16, quarter_turns_cw: u8) -> Rgb16 {
 pub fn flip_horizontal_rgb16(img: &Rgb16) -> Rgb16 {
     let (w, h) = (img.w as usize, img.h as usize);
     let mut data = vec![0u16; 3 * w * h];
-    for y in 0..h {
+    data.par_chunks_mut(3 * w).zip(img.data.par_chunks(3 * w)).for_each(|(dst, src)| {
         for x in 0..w {
-            let (s, d) = (3 * (y * w + x), 3 * (y * w + (w - 1 - x)));
-            data[d..d + 3].copy_from_slice(&img.data[s..s + 3]);
+            let d = 3 * (w - 1 - x);
+            dst[d..d + 3].copy_from_slice(&src[3 * x..3 * x + 3]);
         }
-    }
+    });
     Rgb16 { w: w as u32, h: h as u32, data }
 }
 
@@ -206,20 +215,13 @@ pub fn read_raw16_bin(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>
     let hb: [u8; 4] = data[8..12].try_into()?;
     let w = u32::from_le_bytes(wb);
     let h = u32::from_le_bytes(hb);
-    let expected = 3 * (w as usize) * (h as usize);
-    if w == 0 || h == 0 || data.len() != 12 + expected * 2 {
-        return Err(format!(
-            "inconsistent dimensions/payload: {}x{}, {} bytes (expected {})",
-            w,
-            h,
-            data.len(),
-            12 + expected * 2
-        )
-        .into());
+    let expected = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(3));
+    let bytes = expected.and_then(|n| n.checked_mul(2)).and_then(|n| n.checked_add(12));
+    if w == 0 || h == 0 || bytes != Some(data.len()) {
+        return Err(format!("inconsistent dimensions/payload: {}x{}, {} bytes", w, h, data.len()).into());
     }
-    let pix: &[u16] = unsafe { std::slice::from_raw_parts(data[12..].as_ptr().cast::<u16>(), expected) };
-    // the file is written in native LE (Windows x64): direct reinterpretation
-    Ok(Rgb16 { w, h, data: pix.to_vec() })
+    let pix: Vec<u16> = data[12..].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    Ok(Rgb16 { w, h, data: pix })
 }
 
 /// Writes the RGB16 transfer file for the decoding subprocess.
@@ -232,8 +234,12 @@ pub fn write_raw16_bin(path: &Path, img: &Rgb16) -> Result<(), Box<dyn Error + S
     buf.extend_from_slice(b"NFRW");
     buf.extend_from_slice(&img.w.to_le_bytes());
     buf.extend_from_slice(&img.h.to_le_bytes());
-    buf.extend_from_slice(unsafe { std::slice::from_raw_parts(img.data.as_ptr().cast::<u8>(), expected * 2) });
-    std::fs::write(path, buf)?;
+    for v in &img.data {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    // create_new: never write through a file or link that already exists
+    use std::io::Write;
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(&buf)?;
     Ok(())
 }
 

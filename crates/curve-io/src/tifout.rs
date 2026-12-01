@@ -159,7 +159,11 @@ pub fn save_tiff_rgb16_icc(
     }
 
     let icc = build_srgb_gamma_icc();
-    let pixel_bytes = (data.len() * 2) as u32;
+    // classic TIFF uses 32-bit offsets: refuse instead of writing a corrupt file
+    let pixel_bytes = u32::try_from(data.len() * 2)
+        .ok()
+        .filter(|n| *n < u32::MAX - (icc.len() as u32) - 4096)
+        .ok_or("image too large for a TIFF file (over 4 GB)")?;
 
     // layout : header(8) | pixels | bits(6) | xres(8) | yres(8) | icc | ifd
     let mut pos: u32 = 8;
@@ -208,9 +212,7 @@ pub fn save_tiff_rgb16_icc(
     buf[4..8].copy_from_slice(&off_ifd.to_le_bytes());
 
     // pixels (native LE)
-    let mut pix = vec![0u8; pixel_bytes as usize];
-    pix.copy_from_slice(bytemuck_bytes(data));
-    buf[off_pixels as usize..off_pixels as usize + pixel_bytes as usize].copy_from_slice(&pix);
+    buf[off_pixels as usize..off_pixels as usize + pixel_bytes as usize].copy_from_slice(bytemuck_bytes(data));
 
     // bits per sample
     for (i, b) in [16u16, 16, 16].iter().enumerate() {

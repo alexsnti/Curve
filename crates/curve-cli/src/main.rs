@@ -60,6 +60,7 @@ enum Commands {
     },
     /// Isolated RAW decoding (GUI subprocess): RGB16 to a transfer file.
     DecodeRaw {
+        /// RAW file to decode (pass it after `--`).
         input: PathBuf,
         /// NFRW binary output file.
         #[arg(long)]
@@ -110,7 +111,7 @@ fn run_convert(
 
     Pipeline::new()
         .push(Box::new(Linearize { gamma_in: opts.gamma_in }))
-        .push(Box::new(ConvertNegative { opts }))
+        .push(Box::new(ConvertNegative { opts, analysis: None }))
         .push(Box::new(ToneCurveApply { luts: compose_luts(film, tone) }))
         .push(Box::new(AutoTone))
         .push(Box::new(EncodeOutput))

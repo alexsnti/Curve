@@ -56,7 +56,7 @@ fn main() {
         let mut img = Image3::from_rgb16(th.w, th.h, &th.data);
         Pipeline::new()
             .push(Box::new(Linearize { gamma_in: 1.0 }))
-            .push(Box::new(ConvertNegative { opts: ConvertOptions::default() }))
+            .push(Box::new(ConvertNegative { opts: ConvertOptions::default(), analysis: None }))
             .push(Box::new(ToneCurveApply { luts: compose_luts(film_profile("generic"), TonePreset::Print) }))
             .push(Box::new(AutoTone))
             .push(Box::new(EncodeOutput))

@@ -120,13 +120,27 @@ pub fn density(v: f32) -> f32 {
 
 /// Quantile of a list of values (ascending), via a 65536-bin histogram.
 pub fn slice_quantile(vals: impl ParallelIterator<Item = f32>, n: usize, q: f32) -> f32 {
+    // histogram per large block, then merged (a 65536-bin table per tiny task would
+    // cost far more than the counting itself)
     let vals: Vec<f32> = vals.collect();
-    let mut hist = vec![0u32; HIST_BINS];
-    for v in &vals {
-        let b = (v.clamp(0.0, 1.0) * (HIST_BINS - 1) as f32).round() as usize;
-        hist[b] += 1;
-    }
-    hist_quantile(&hist, n.max(vals.len()), q)
+    let count = vals.len();
+    let hist = vals
+        .par_chunks(1 << 18)
+        .map(|chunk| {
+            let mut h = vec![0u32; HIST_BINS];
+            for v in chunk {
+                h[(v.clamp(0.0, 1.0) * (HIST_BINS - 1) as f32).round() as usize] += 1;
+            }
+            h
+        })
+        .reduce(
+            || vec![0u32; HIST_BINS],
+            |mut a, b| {
+                a.iter_mut().zip(&b).for_each(|(x, y)| *x += y);
+                a
+            },
+        );
+    hist_quantile(&hist, n.max(count), q)
 }
 
 fn hist_quantile(hist: &[u32], n: usize, q: f32) -> f32 {
@@ -295,16 +309,25 @@ pub fn dark_quantile_excluding_spike(vals: impl ParallelIterator<Item = f32>, bl
     const BINS: usize = 256;
     const DMAX_SCALE: f32 = 6.0; // max density represented
     let vals: Vec<f32> = vals.collect();
-    let nn = vals.len() as u64;
+    let hist = vals
+        .par_chunks(1 << 18)
+        .map(|chunk| {
+            let mut h = [0u32; BINS];
+            for &v in chunk {
+                h[((density(v) / DMAX_SCALE) * (BINS - 1) as f32).round().clamp(0.0, 255.0) as usize] += 1;
+            }
+            h
+        })
+        .reduce(
+            || [0u32; BINS],
+            |mut a, b| {
+                a.iter_mut().zip(&b).for_each(|(x, y)| *x += y);
+                a
+            },
+        );
+    let nn: u64 = hist.iter().map(|&x| x as u64).sum();
     if nn == 0 {
         return 0.0;
-    }
-
-    let mut hist = [0u32; BINS];
-    for &v in &vals {
-        let d = density(v);
-        let b = ((d / DMAX_SCALE) * (BINS - 1) as f32).round().clamp(0.0, 255.0) as usize;
-        hist[b] += 1;
     }
 
     // cap: beyond ~3.4 density, we are no longer in the film

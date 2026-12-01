@@ -201,18 +201,23 @@ fn box1d(line: &[f32], r: usize, out: &mut [f32]) {
 fn blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let mut tmp = vec![0f32; w * h];
     tmp.par_chunks_mut(w).zip(src.par_chunks(w)).for_each(|(dst, row)| box1d(row, r, dst));
-    let mut out = vec![0f32; w * h];
-    let mut col = vec![0f32; h];
-    let mut col_out = vec![0f32; h];
-    for x in 0..w {
-        for y in 0..h {
-            col[y] = tmp[y * w + x];
+    // columns: blurred one per task into a transposed buffer, then written back by rows
+    let mut cols = vec![0f32; w * h];
+    cols.par_chunks_mut(h).enumerate().for_each_init(
+        || vec![0f32; h],
+        |col, (x, dst)| {
+            for (y, c) in col.iter_mut().enumerate() {
+                *c = tmp[y * w + x];
+            }
+            box1d(col, r, dst);
+        },
+    );
+    let mut out = tmp;
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = cols[x * h + y];
         }
-        box1d(&col, r, &mut col_out);
-        for y in 0..h {
-            out[y * w + x] = col_out[y];
-        }
-    }
+    });
     out
 }
 
@@ -288,28 +293,26 @@ impl Retouch {
             return;
         }
         let edge = w.min(h).max(1) as f32;
-        let y: Vec<f32> = (0..n).map(|i| luma(img.data[i], img.data[n + i], img.data[2 * n + i])).collect();
+        let y: Vec<f32> =
+            (0..n).into_par_iter().map(|i| luma(img.data[i], img.data[n + i], img.data[2 * n + i])).collect();
         let mid = |v: f32| 1.0 - (2.0 * v.clamp(0.0, 1.0) - 1.0).abs();
 
         // detail on luminance, applied equally to the three channels
         let mut delta = vec![0f32; n];
         if self.clarity != 0.0 {
             let b = blur(&y, w, h, radius(edge, 0.04));
-            for i in 0..n {
-                delta[i] += self.clarity / 100.0 * 0.8 * (y[i] - b[i]) * mid(y[i]);
-            }
+            let k = self.clarity / 100.0 * 0.8;
+            delta.par_iter_mut().enumerate().for_each(|(i, d)| *d += k * (y[i] - b[i]) * mid(y[i]));
         }
         if self.texture != 0.0 {
             let b = blur(&y, w, h, radius(edge, 0.008));
-            for i in 0..n {
-                delta[i] += self.texture / 100.0 * 0.8 * (y[i] - b[i]);
-            }
+            let k = self.texture / 100.0 * 0.8;
+            delta.par_iter_mut().enumerate().for_each(|(i, d)| *d += k * (y[i] - b[i]));
         }
         if self.sharpness != 0.0 {
             let b = blur(&y, w, h, radius(edge, 0.0015 * self.sharp_radius));
-            for i in 0..n {
-                delta[i] += self.sharpness / 150.0 * 1.2 * (y[i] - b[i]);
-            }
+            let k = self.sharpness / 150.0 * 1.2;
+            delta.par_iter_mut().enumerate().for_each(|(i, d)| *d += k * (y[i] - b[i]));
         }
 
         // noise reduction: luminance (channel blur) and chrominance (blur of the difference from luminance)
@@ -318,9 +321,9 @@ impl Retouch {
             let by = if self.color_nr != 0.0 { blur(&y, w, h, rnr) } else { Vec::new() };
             for k in 0..3 {
                 let plane = &mut img.data[k * n..(k + 1) * n];
-                let bk = blur(&plane.to_vec(), w, h, rnr);
-                for i in 0..n {
-                    let mut c = plane[i];
+                let bk = blur(plane, w, h, rnr);
+                plane.par_iter_mut().enumerate().for_each(|(i, v)| {
+                    let mut c = *v;
                     if self.luminance_nr != 0.0 {
                         c += (bk[i] - c) * (self.luminance_nr / 100.0 * 0.6);
                     }
@@ -328,8 +331,8 @@ impl Retouch {
                         let target = y[i] + (bk[i] - by[i]);
                         c += (target - c) * (self.color_nr / 100.0);
                     }
-                    plane[i] = c;
-                }
+                    *v = c;
+                });
             }
         }
 
@@ -338,9 +341,9 @@ impl Retouch {
         let (cx, cy) = (((w.max(2) - 1) as f32) / 2.0, ((h.max(2) - 1) as f32) / 2.0);
         for k in 0..3 {
             let plane = &mut img.data[k * n..(k + 1) * n];
-            for i in 0..n {
+            plane.par_iter_mut().enumerate().for_each(|(i, v)| {
                 let (x, yy) = (i % w, i / w);
-                let mut c = plane[i] + delta[i];
+                let mut c = *v + delta[i];
                 if self.grain != 0.0 {
                     let nz = grain_noise(x as u32 / bs, yy as u32 / bs);
                     c += nz * self.grain / 100.0 * 0.12 * (0.5 + 0.5 * mid(y[i]));
@@ -351,8 +354,8 @@ impl Retouch {
                     let r = (dx * dx + dy * dy).sqrt() / std::f32::consts::SQRT_2;
                     c *= 1.0 + self.vignette / 100.0 * 0.6 * smoothstep(0.35, 1.0, r);
                 }
-                plane[i] = c.clamp(0.0, 1.0);
-            }
+                *v = c.clamp(0.0, 1.0);
+            });
         }
     }
 
@@ -602,6 +605,18 @@ fn parse_pairs(nums: &[f32]) -> Vec<(f32, f32)> {
 
 type Parsed = (HashMap<String, f32>, HashMap<String, Vec<(f32, f32)>>, Option<String>);
 
+/// Largest preset accepted. Real Lightroom presets are a few tens of KB.
+pub const MAX_PRESET_BYTES: usize = 1 << 20;
+
+/// A value is never longer than this; bounding the search keeps parsing linear
+/// even on a crafted file with no closing quote or tag.
+const MAX_VALUE_LEN: usize = 64;
+
+/// Byte position of the ASCII `stop` within the first `MAX_VALUE_LEN` bytes of `s`.
+fn find_near(s: &str, stop: u8) -> Option<usize> {
+    s.as_bytes().iter().take(MAX_VALUE_LEN).position(|&b| b == stop)
+}
+
 fn parse_xmp(text: &str) -> Parsed {
     let mut scalars = HashMap::new();
     let mut curves = HashMap::new();
@@ -616,14 +631,14 @@ fn parse_xmp(text: &str) -> Parsed {
         if let Some(t) = tail.strip_prefix('=') {
             let t = t.trim_start();
             if let Some(q) = t.chars().next().filter(|c| *c == '"' || *c == '\'') {
-                if let Some(end) = t[1..].find(q) {
+                if let Some(end) = find_near(&t[1..], q as u8) {
                     if let Some(v) = parse_number(&t[1..1 + end]) {
                         scalars.insert(key.to_string(), v);
                     }
                 }
             }
         } else if let Some(t) = tail.strip_prefix('>') {
-            if let Some(end) = t.find('<') {
+            if let Some(end) = find_near(t, b'<') {
                 if let Some(v) = parse_number(&t[..end]) {
                     scalars.insert(key.to_string(), v);
                 }
@@ -680,9 +695,13 @@ fn parse_lrtemplate(text: &str) -> Parsed {
             name = Some(value.trim_matches('"').to_string());
         } else if CURVE_KEYS.contains(&key) && value.starts_with('{') {
             let mut buf = value.to_string();
-            while !buf.contains('}') {
+            let mut closed = buf.contains('}');
+            while !closed {
                 match lines.next() {
-                    Some(l) => buf.push_str(l),
+                    Some(l) => {
+                        closed = l.contains('}');
+                        buf.push_str(l);
+                    }
                     None => break,
                 }
             }
@@ -703,6 +722,9 @@ fn parse_lrtemplate(text: &str) -> Parsed {
 
 /// Reads the contents of a Lightroom preset (.xmp or .lrtemplate).
 pub fn parse_preset(text: &str) -> Result<ParsedPreset, String> {
+    if text.len() > MAX_PRESET_BYTES {
+        return Err("File too large to be a Lightroom preset.".into());
+    }
     let (scalars, curves, name) = if text.contains("crs:") { parse_xmp(text) } else { parse_lrtemplate(text) };
     let get = |k: &str| scalars.get(k).copied();
 
@@ -1041,5 +1063,17 @@ mod tests {
     #[test]
     fn rejects_files_without_settings() {
         assert!(parse_preset("hello world").is_err());
+    }
+
+    #[test]
+    fn crafted_preset_parses_in_linear_time() {
+        // no closing '<' or quote anywhere: used to be quadratic
+        let elems = "crs:A>".repeat(150_000);
+        let attrs = "crs:A=\"".repeat(110_000);
+        let t = std::time::Instant::now();
+        let _ = parse_preset(&elems);
+        let _ = parse_preset(&attrs);
+        assert!(t.elapsed().as_secs_f32() < 1.0, "{:?}", t.elapsed());
+        assert!(parse_preset(&"x".repeat(MAX_PRESET_BYTES + 1)).is_err());
     }
 }

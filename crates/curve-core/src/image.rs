@@ -1,5 +1,7 @@
 //! Linear RGB f32 image buffer, planar: 3 planes (R,G,B), row-major.
 
+use rayon::prelude::*;
+
 #[derive(Debug, Clone)]
 pub struct Image3 {
     pub w: u32,
@@ -29,11 +31,9 @@ impl Image3 {
         let n = (w as usize) * (h as usize);
         assert_eq!(interleave.len(), 3 * n, "rgb16 buffer size mismatch");
         let mut img = Image3::new(w, h);
-        for i in 0..n {
-            img.data[i] = interleave[3 * i] as f32 / 65535.0;
-            img.data[n + i] = interleave[3 * i + 1] as f32 / 65535.0;
-            img.data[2 * n + i] = interleave[3 * i + 2] as f32 / 65535.0;
-        }
+        img.data.par_chunks_mut(n).enumerate().for_each(|(c, plane)| {
+            plane.par_iter_mut().enumerate().for_each(|(i, v)| *v = interleave[3 * i + c] as f32 / 65535.0);
+        });
         img
     }
 
@@ -41,11 +41,12 @@ impl Image3 {
     pub fn to_rgb16(&self) -> Vec<u16> {
         let n = (self.w as usize) * (self.h as usize);
         let mut out = vec![0u16; 3 * n];
-        for i in 0..n {
-            out[3 * i] = (self.data[i].clamp(0.0, 1.0) * 65535.0).round() as u16;
-            out[3 * i + 1] = (self.data[n + i].clamp(0.0, 1.0) * 65535.0).round() as u16;
-            out[3 * i + 2] = (self.data[2 * n + i].clamp(0.0, 1.0) * 65535.0).round() as u16;
-        }
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+        out.par_chunks_mut(3).enumerate().for_each(|(i, px)| {
+            px[0] = q(self.data[i]);
+            px[1] = q(self.data[n + i]);
+            px[2] = q(self.data[2 * n + i]);
+        });
         out
     }
 }
