@@ -1,0 +1,17 @@
+[package]
+name = "negfix-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "negfix"
+path = "src/main.rs"
+
+[[example]]
+name = "make_synthetic_negative"
+
+[dependencies]
+negfix-core = { path = "../negfix-core" }
+negfix-io = { path = "../negfix-io" }
+clap = { version = "4", features = ["derive"] }
+rayon = "1"

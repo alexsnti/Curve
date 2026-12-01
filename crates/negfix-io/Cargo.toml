@@ -1,0 +1,10 @@
+[package]
+name = "negfix-io"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+negfix-core = { path = "../negfix-core" }
+image = "0.25"
+rawler = "0.8"
+rayon = "1"

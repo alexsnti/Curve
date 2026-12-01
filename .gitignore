@@ -1,0 +1,10 @@
+# compilation
+target/
+
+# sorties de test générées
+tests/*.tif
+tests/*.jpg
+
+# éditeurs
+.vscode/
+.idea/
