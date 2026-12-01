@@ -8,3 +8,6 @@ tests/*.jpg
 # éditeurs
 .vscode/
 .idea/
+
+# paquets de release générés
+dist/

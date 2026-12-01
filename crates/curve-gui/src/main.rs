@@ -1,5 +1,8 @@
 //! curve-gui : aperçu interactif de conversion négatif -> positif.
 
+// version release sous Windows : pas de fenêtre de console derrière l'interface
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -2752,17 +2755,22 @@ impl eframe::App for CurveApp {
 /// Décodage RAW via le binaire curve.exe en sous-process : bloque ni ne
 /// tue la GUI (timeout 90 s, kill).
 fn decode_raw_via_subprocess(p: &std::path::Path) -> Result<Rgb16, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("curve.exe");
+    let exe_name = if cfg!(windows) { "curve.exe" } else { "curve" };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(exe_name);
     if !exe.exists() {
         // binaire absent (build partiel) : retombe sur le chargement in-process
         return curve_io::load_rgb16(p).map_err(|e| format!("{e}"));
     }
     let out = p.with_extension(format!("curve-{}", std::process::id()));
-    let mut child = std::process::Command::new(&exe)
-        .args(["decode-raw", p.to_string_lossy().as_ref(), "--out", out.to_string_lossy().as_ref()])
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("lancement décodeur : {e}"))?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(["decode-raw", p.to_string_lossy().as_ref(), "--out", out.to_string_lossy().as_ref()])
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW : pas de console qui clignote
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("lancement décodeur : {e}"))?;
     let mut stderr_pipe = child.stderr.take();
 
     let t0 = std::time::Instant::now();
