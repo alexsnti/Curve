@@ -1,4 +1,4 @@
-//! negfix-gui : aperçu interactif de conversion négatif -> positif.
+//! curve-gui : aperçu interactif de conversion négatif -> positif.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use eframe::egui;
 
-use negfix_core::{
+use curve_core::{
     compose_luts, film_profile, AutoTone, ColorModel, ConvertNegative, ConvertOptions, EncodeOutput, FilmProfile,
     Image3, InversionMode, LAST_ANALYSIS, Linearize, Pipeline, SCANNER_PRESETS, ToneCurveApply,
     TonePreset, WBMode, FILM_PROFILES,
 };
-use negfix_core::{heal_spots, identity_curve, monotone_lut, parse_preset, Retouch, RetouchApply, Spot, HSL_BANDS};
-use negfix_io::Rgb16;
+use curve_core::{heal_spots, identity_curve, monotone_lut, parse_preset, Retouch, RetouchApply, Spot, HSL_BANDS};
+use curve_io::Rgb16;
 
 const PREVIEW_EDGE: u32 = 720;
 /// Taille de l'image affichée par le pinceau correcteur (assez grande pour viser une poussière).
@@ -210,7 +210,7 @@ enum JobResult {
    Msg { ok: bool, text: String },
 }
 
-struct NegfixApp {
+struct CurveApp {
     tx: Sender<JobResult>,
     rx: Receiver<JobResult>,
     full: Option<Arc<Rgb16>>,
@@ -271,10 +271,10 @@ struct NegfixApp {
     spot_dirty: bool,
 }
 
-impl NegfixApp {
+impl CurveApp {
     fn new() -> Self {
         let (tx, rx) = channel();
-        NegfixApp {
+        CurveApp {
             tx,
             rx,
             full: None,
@@ -462,7 +462,7 @@ impl NegfixApp {
     fn ensure_spot_view(&mut self, ctx: &egui::Context) {
         if self.spot_base.is_none() {
             let Some(full) = self.full.clone() else { return };
-            let th = negfix_io::thumbnail_rgb16(&full, SPOT_EDGE);
+            let th = curve_io::thumbnail_rgb16(&full, SPOT_EDGE);
             self.spot_base = Some(Image3::from_rgb16(th.w, th.h, &th.data));
             self.rebuild_spot_image();
         }
@@ -481,7 +481,7 @@ impl NegfixApp {
             let ci = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
             match &mut self.spot_tex {
                 Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
-                None => self.spot_tex = Some(ctx.load_texture("negfix-spots", ci, egui::TextureOptions::LINEAR)),
+                None => self.spot_tex = Some(ctx.load_texture("curve-spots", ci, egui::TextureOptions::LINEAR)),
             }
         }
     }
@@ -613,9 +613,9 @@ impl NegfixApp {
     fn transform_full(&mut self, t: Transform) {
         if let Some(full) = &self.full {
             self.full = Some(Arc::new(match t {
-                Transform::RotateLeft => negfix_io::rotate_rgb16(full, 3),
-                Transform::RotateRight => negfix_io::rotate_rgb16(full, 1),
-                Transform::Mirror => negfix_io::flip_horizontal_rgb16(full),
+                Transform::RotateLeft => curve_io::rotate_rgb16(full, 3),
+                Transform::RotateRight => curve_io::rotate_rgb16(full, 1),
+                Transform::Mirror => curve_io::flip_horizontal_rgb16(full),
             }));
             // le recadrage suit l'image : mêmes pixels, nouvelles coordonnées
             self.crop = self.crop.map(|c| t.map_rect(c));
@@ -639,10 +639,10 @@ impl NegfixApp {
         // l'image entière, se dessinait par-dessus l'aperçu déjà recadré.
         let th = match self.crop.filter(|_| !self.crop_mode) {
             Some(c) => {
-                let cr = negfix_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y };
-                negfix_io::thumbnail_rgb16(&negfix_io::crop_rgb16(&full, cr), PREVIEW_EDGE)
+                let cr = curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y };
+                curve_io::thumbnail_rgb16(&curve_io::crop_rgb16(&full, cr), PREVIEW_EDGE)
             }
-            None => negfix_io::thumbnail_rgb16(&full, PREVIEW_EDGE),
+            None => curve_io::thumbnail_rgb16(&full, PREVIEW_EDGE),
         };
         let n = (th.w as usize) * (th.h as usize);
 
@@ -655,7 +655,7 @@ impl NegfixApp {
             neg_rgba.push(255u8);
         }
         self.preview_neg = Some(ctx.load_texture(
-            "negfix-negative",
+            "curve-negative",
             egui::ColorImage::from_rgba_unmultiplied([th.w as usize, th.h as usize], &neg_rgba),
             egui::TextureOptions::default(),
         ));
@@ -683,7 +683,7 @@ impl NegfixApp {
             pos_rgba.push(255u8);
         }
         self.preview_pos = Some(ctx.load_texture(
-            "negfix-positive",
+            "curve-positive",
             egui::ColorImage::from_rgba_unmultiplied([th.w as usize, th.h as usize], &pos_rgba),
             egui::TextureOptions::default(),
         ));
@@ -723,12 +723,12 @@ impl NegfixApp {
         }
         self.busy = true;
         self.status = "Chargement…".to_string();
-        negfix_io::log(&format!("open : {}", path.display()));
+        curve_io::log(&format!("open : {}", path.display()));
         let tx = self.tx.clone();
         let is_raw = std::path::Path::new(&path)
             .extension()
             .and_then(|e| e.to_str())
-            .map(negfix_io::raw::is_raw_extension)
+            .map(curve_io::raw::is_raw_extension)
             .unwrap_or(false);
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
@@ -736,10 +736,10 @@ impl NegfixApp {
                 // décodage RAW isolé : un sous-process ne peut ni bloquer ni tuer la GUI
                 std::panic::catch_unwind(|| decode_raw_via_subprocess(&path))
             } else {
-                std::panic::catch_unwind(|| negfix_io::load_rgb16(&path).map_err(|e| format!("{e}")))
+                std::panic::catch_unwind(|| curve_io::load_rgb16(&path).map_err(|e| format!("{e}")))
             };
             let load_secs = t0.elapsed().as_secs_f32();
-            negfix_io::log(&format!(
+            curve_io::log(&format!(
                 "load fin ({load_secs:.1}s) : {}",
                 match &result {
                     Ok(Ok(f)) => format!("OK {}x{}", f.w, f.h),
@@ -783,14 +783,14 @@ impl NegfixApp {
         let film = self.film();
         let tone = self.tone;
         let full = self.full.clone().expect("full présent (garde ci-dessus)");
-        let crop = self.crop.map(|c| negfix_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y });
+        let crop = self.crop.map(|c| curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y });
         self.busy = true;
         self.status = "Génération du JPG en cours…".to_string();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(|| export_sync(&full, crop, opts, film, tone, &Retouch::default(), &path))
                 .unwrap_or_else(|_| Err("crash pendant la génération".into()));
-            negfix_io::log(&format!("jpg : {:?}", result.as_ref().map(|_| "OK")));
+            curve_io::log(&format!("jpg : {:?}", result.as_ref().map(|_| "OK")));
             let _ = tx.send(match result {
                 Ok(()) => JobResult::Generated { path, origin },
                 Err(e) => JobResult::Msg { ok: false, text: format!("Génération du JPG : {e}") },
@@ -816,7 +816,7 @@ impl NegfixApp {
             let retouch = self.retouch.clone();
             let spots = self.spots.clone();
             let full = self.full.clone().expect("full présent (garde ci-dessus)");
-            let crop = self.crop.map(|c| negfix_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y });
+            let crop = self.crop.map(|c| curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y });
             self.busy = true;
             self.status = "Export plein format en cours…".to_string();
             let tx = self.tx.clone();
@@ -829,7 +829,7 @@ impl NegfixApp {
                     }
                 })
                     .unwrap_or_else(|_| Err("crash pendant l'export".into()));
-                negfix_io::log(&format!("export : {:?}", result.as_ref().map(|_| "OK")));
+                curve_io::log(&format!("export : {:?}", result.as_ref().map(|_| "OK")));
                 let _ = tx.send(JobResult::Msg {
                     ok: result.is_ok(),
                     text: match result {
@@ -847,7 +847,7 @@ impl NegfixApp {
         }
         let opts = self.params();
         let full = self.full.clone().expect("full présent (garde ci-dessus)");
-        let crop = self.crop.map(|c| negfix_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y });
+        let crop = self.crop.map(|c| curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y });
         self.busy = true;
         self.status = "Analyse pleine résolution en cours…".to_string();
         let tx = self.tx.clone();
@@ -855,11 +855,11 @@ impl NegfixApp {
             let t0 = std::time::Instant::now();
             let result = std::panic::catch_unwind(|| {
                 let src = match crop {
-                    Some(c) => negfix_io::crop_rgb16(&full, c),
+                    Some(c) => curve_io::crop_rgb16(&full, c),
                     None => (*full).clone(),
                 };
                 let img = Image3::from_rgb16(src.w, src.h, &src.data);
-                let a = negfix_core::analyze(&img, &opts);
+                let a = curve_core::analyze(&img, &opts);
                 (
                     a.d_min.map(|v| format!("{v:.2}")).join("/"),
                     a.d_max.map(|v| format!("{v:.2}")).join("/"),
@@ -1178,7 +1178,7 @@ impl NegfixApp {
             .stroke(egui::Stroke::new(1.0, BORDER));
         egui::TopBottomPanel::top("toolbar").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("negfix").size(17.0).strong().color(TEXT));
+                ui.label(egui::RichText::new("Curve").size(17.0).strong().color(TEXT));
                 ui.add_space(8.0);
                 if ui
                     .button("Ouvrir…")
@@ -2505,14 +2505,30 @@ fn curve_editor(ui: &mut egui::Ui, pts: &mut Vec<(f32, f32)>, color: egui::Color
 /// Dossier où les presets importés sont conservés d'une session à l'autre.
 /// Dossier temporaire des JPG générés (vidé au démarrage).
 fn generated_dir() -> PathBuf {
-    std::env::temp_dir().join("negfix").join("generated")
+    std::env::temp_dir().join("curve").join("generated")
+}
+
+/// Recopie les presets de l'ancien nom (negfix) vers le dossier actuel, une seule fois.
+fn migrate_old_presets() {
+    let Some(new_dir) = presets_dir() else { return };
+    let Some(base) = new_dir.parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()) else { return };
+    let old_dir = base.join("negfix").join("presets");
+    if new_dir.exists() || !old_dir.is_dir() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&new_dir);
+    if let Ok(entries) = std::fs::read_dir(&old_dir) {
+        for e in entries.filter_map(|e| e.ok()) {
+            let _ = std::fs::copy(e.path(), new_dir.join(e.file_name()));
+        }
+    }
 }
 
 fn presets_dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("negfix").join("presets"))
+    Some(base.join("curve").join("presets"))
 }
 
 fn decode_text(bytes: &[u8]) -> String {
@@ -2581,7 +2597,7 @@ fn curve_plot(ui: &mut egui::Ui, luts: &[Vec<f32>; 3]) {
         let pts: Vec<egui::Pos2> = (0..=96)
             .map(|k| {
                 let x = k as f32 / 96.0;
-                let y = lut[(x * (negfix_core::LUT_LEN - 1) as f32).round() as usize].clamp(0.0, 1.0);
+                let y = lut[(x * (curve_core::LUT_LEN - 1) as f32).round() as usize].clamp(0.0, 1.0);
                 to_screen(x, y)
             })
             .collect();
@@ -2609,11 +2625,11 @@ fn pos_to_norm(rect: egui::Rect, p: egui::Pos2) -> egui::Pos2 {
 
 /// Vignette de la pellicule (la version RAW, linéaire, est éclaircie pour être lisible).
 fn make_thumb(ctx: &egui::Context, full: &Rgb16, path: &std::path::Path) -> egui::TextureHandle {
-    let th = negfix_io::thumbnail_rgb16(full, 200);
+    let th = curve_io::thumbnail_rgb16(full, 200);
     let is_raw = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(negfix_io::raw::is_raw_extension)
+        .map(curve_io::raw::is_raw_extension)
         .unwrap_or(false);
     let mut rgba = Vec::with_capacity(4 * (th.w as usize) * (th.h as usize));
     for c in th.data.chunks_exact(3) {
@@ -2631,7 +2647,7 @@ fn make_thumb(ctx: &egui::Context, full: &Rgb16, path: &std::path::Path) -> egui
     )
 }
 
-impl eframe::App for NegfixApp {
+impl eframe::App for CurveApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(res) = self.rx.try_recv() {
             match res {
@@ -2649,7 +2665,7 @@ impl eframe::App for NegfixApp {
                     let suggestion = if origin.is_some() {
                         None
                     } else {
-                        negfix_io::autocrop::detect_frame(&full)
+                        curve_io::autocrop::detect_frame(&full)
                             .map(|c| egui::Rect::from_min_max(egui::pos2(c.x0, c.y0), egui::pos2(c.x1, c.y1)))
                     };
                     // l'image positive s'ouvre toujours ; sinon : première image, ou dernière de la file
@@ -2720,9 +2736,9 @@ impl eframe::App for NegfixApp {
 
         if self.dirty {
             // l'aperçu ne doit jamais tuer l'application : panic isolée
-            negfix_io::log("refresh preview : début");
+            curve_io::log("refresh preview : début");
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.refresh_preview(ctx)));
-            negfix_io::log("refresh preview : fin");
+            curve_io::log("refresh preview : fin");
             if let Ok(info) = LAST_ANALYSIS.lock() {
                 self.analysis_info = info.clone();
             }
@@ -2733,15 +2749,15 @@ impl eframe::App for NegfixApp {
     }
 }
 
-/// Décodage RAW via le binaire negfix.exe en sous-process : bloque ni ne
+/// Décodage RAW via le binaire curve.exe en sous-process : bloque ni ne
 /// tue la GUI (timeout 90 s, kill).
 fn decode_raw_via_subprocess(p: &std::path::Path) -> Result<Rgb16, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("negfix.exe");
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("curve.exe");
     if !exe.exists() {
         // binaire absent (build partiel) : retombe sur le chargement in-process
-        return negfix_io::load_rgb16(p).map_err(|e| format!("{e}"));
+        return curve_io::load_rgb16(p).map_err(|e| format!("{e}"));
     }
-    let out = p.with_extension(format!("negfix-{}", std::process::id()));
+    let out = p.with_extension(format!("curve-{}", std::process::id()));
     let mut child = std::process::Command::new(&exe)
         .args(["decode-raw", p.to_string_lossy().as_ref(), "--out", out.to_string_lossy().as_ref()])
         .stderr(std::process::Stdio::piped())
@@ -2758,7 +2774,7 @@ fn decode_raw_via_subprocess(p: &std::path::Path) -> Result<Rgb16, String> {
                     use std::io::Read;
                     let _ = s.read_to_string(&mut err_txt);
                 }
-                negfix_io::log(&format!(
+                curve_io::log(&format!(
                     "sous-process fin : {} ; stderr : {}",
                     status,
                     if err_txt.trim().is_empty() { "(vide)" } else { err_txt.trim() }
@@ -2785,7 +2801,7 @@ fn decode_raw_via_subprocess(p: &std::path::Path) -> Result<Rgb16, String> {
         }
     }
 
-    let result = negfix_io::read_raw16_bin(&out).map_err(|e| format!("sortie du décodeur : {e}"));
+    let result = curve_io::read_raw16_bin(&out).map_err(|e| format!("sortie du décodeur : {e}"));
     let _ = std::fs::remove_file(&out);
     result
 }
@@ -2810,32 +2826,32 @@ fn map_spots(spots: &[Spot], crop: Option<egui::Rect>) -> Vec<Spot> {
 
 fn export_positive(
     full: &Rgb16,
-    crop: Option<negfix_io::CropNorm>,
+    crop: Option<curve_io::CropNorm>,
     spots: &[Spot],
     retouch: &Retouch,
     path: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let src: Rgb16 = match crop {
-        Some(c) => negfix_io::crop_rgb16(full, c),
+        Some(c) => curve_io::crop_rgb16(full, c),
         None => full.clone(),
     };
     let mut img = Image3::from_rgb16(src.w, src.h, &src.data);
     let rect = crop.map(|c| egui::Rect::from_min_max(egui::pos2(c.x0, c.y0), egui::pos2(c.x1, c.y1)));
     heal_spots(&mut img, &map_spots(spots, rect));
     retouch.apply(&mut img);
-    negfix_io::save_rgb16(path, &Rgb16 { w: img.w, h: img.h, data: img.to_rgb16() })
+    curve_io::save_rgb16(path, &Rgb16 { w: img.w, h: img.h, data: img.to_rgb16() })
 }
 
 fn export_sync(
     full: &Rgb16,
-    crop: Option<negfix_io::CropNorm>,
+    crop: Option<curve_io::CropNorm>,
     opts: ConvertOptions,
     film: Option<&'static FilmProfile>,
     tone: TonePreset,
     retouch: &Retouch,
     path: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {    let src: Rgb16 = match crop {
-        Some(c) => negfix_io::crop_rgb16(full, c),
+        Some(c) => curve_io::crop_rgb16(full, c),
         None => full.clone(),
     };
     let mut img = Image3::from_rgb16(src.w, src.h, &src.data);
@@ -2847,14 +2863,14 @@ fn export_sync(
         .push(Box::new(EncodeOutput))
         .push(Box::new(RetouchApply { settings: retouch.clone() }))
         .execute(&mut img);
-    negfix_io::save_rgb16(path, &Rgb16 { w: img.w, h: img.h, data: img.to_rgb16() })
+    curve_io::save_rgb16(path, &Rgb16 { w: img.w, h: img.h, data: img.to_rgb16() })
 }
 
 fn main() -> Result<(), eframe::Error> {
-    negfix_io::log("GUI : démarrage");
+    curve_io::log("GUI : démarrage");
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        negfix_io::log(&format!("PANIC : {info}"));
+        curve_io::log(&format!("PANIC : {info}"));
         default_hook(info);
     }));
     let opts = eframe::NativeOptions {
@@ -2865,12 +2881,13 @@ fn main() -> Result<(), eframe::Error> {
         ..Default::default()
     };
     eframe::run_native(
-        "negfix — conversion de négatifs",
+        "Curve",
         opts,
         Box::new(|cc| {
             apply_theme(&cc.egui_ctx);
             let _ = std::fs::remove_dir_all(generated_dir());
-            let mut app = NegfixApp::new();
+            migrate_old_presets();
+            let mut app = CurveApp::new();
             app.presets = load_presets();
             // fichiers passés en argument (« Ouvrir avec »)
             for arg in std::env::args().skip(1) {
@@ -2897,14 +2914,14 @@ mod tests {
         let data: Vec<u16> = (0..w * h).flat_map(|i| [i as u16; 3]).collect();
         let img = Rgb16 { w, h, data };
         let crop = egui::Rect::from_min_max(egui::pos2(0.25, 0.5), egui::pos2(0.75, 1.0));
-        let norm = |r: egui::Rect| negfix_io::CropNorm { x0: r.min.x, y0: r.min.y, x1: r.max.x, y1: r.max.y };
+        let norm = |r: egui::Rect| curve_io::CropNorm { x0: r.min.x, y0: r.min.y, x1: r.max.x, y1: r.max.y };
         for (t, turns) in [(Transform::RotateRight, Some(1u8)), (Transform::RotateLeft, Some(3)), (Transform::Mirror, None)] {
             let apply = |i: &Rgb16| match turns {
-                Some(n) => negfix_io::rotate_rgb16(i, n),
-                None => negfix_io::flip_horizontal_rgb16(i),
+                Some(n) => curve_io::rotate_rgb16(i, n),
+                None => curve_io::flip_horizontal_rgb16(i),
             };
-            let crop_then_transform = apply(&negfix_io::crop_rgb16(&img, norm(crop)));
-            let transform_then_crop = negfix_io::crop_rgb16(&apply(&img), norm(t.map_rect(crop)));
+            let crop_then_transform = apply(&curve_io::crop_rgb16(&img, norm(crop)));
+            let transform_then_crop = curve_io::crop_rgb16(&apply(&img), norm(t.map_rect(crop)));
             assert_eq!(crop_then_transform.data, transform_then_crop.data, "{t:?}");
         }
     }

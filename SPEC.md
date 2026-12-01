@@ -1,4 +1,4 @@
-# negfix — Spec de développement
+# Curve — Spec de développement
 
 Convertisseur de négatifs photographiques scannés, en Rust.
 
@@ -20,12 +20,12 @@ Application (lib + CLI) qui transforme un scan de négatif couleur ou N&B en ima
 Workspace Cargo :
 
 ```
-negfix/
+curve/
 ├── crates/
-│   ├── negfix-core/      # pipeline image, zéro IO fichiers (f32 in→f32 out)
-│   ├── negfix-profiles/  # données: profils film, courbes, LUTs (serde + embedding)
-│   ├── negfix-io/        # lecture/écriture TIFF/JPEG, exif
-│   └── negfix-cli/       # clap, orchestration, parallélisme, progress
+│   ├── curve-core/      # pipeline image, zéro IO fichiers (f32 in→f32 out)
+│   ├── curve-profiles/  # données: profils film, courbes, LUTs (serde + embedding)
+│   ├── curve-io/        # lecture/écriture TIFF/JPEG, exif
+│   └── curve-cli/       # clap, orchestration, parallélisme, progress
 └── assets/
     └── profiles/*.json   # Portra400.json, TriX400.json, CineStill800.json, ...
 ```
@@ -44,7 +44,7 @@ Dépendances :
 
 Contrainte transversale : tout le pipeline travaille en **f32 [0..1] linéaire**, 3 canaux RGBA→RGB, précision conservée jusqu'à l'export (TIFF 16 bits).
 
-## 3. Modèles de données (negfix-core)
+## 3. Modèles de données (curve-core)
 
 ```rust
 pub struct Image3 { pub w: u32, pub h: u32, pub data: Array3<f32> } // [3][h][w]
@@ -114,7 +114,7 @@ Conversion RGB→HSL, lookup trilinéaire sur `HslLut` (h×s×l), retour RGB. Un
 - TIFF 16 bits, compression deflate ;
 - copie/extension des métadonnées (exif make/model/iso/focale scanner) via kamadak-exif.
 
-## 5. Profils film (negfix-profiles)
+## 5. Profils film (curve-profiles)
 
 Format JSON :
 
@@ -134,12 +134,12 @@ V1 : 3 profils génériques (`color-negative-generic`, `bw-generic`, `slide-gene
 ## 6. CLI
 
 ```
-negfix convert <input...> -o <dir> [--profile portra-400] [--tone cinematic]
+curve convert <input...> -o <dir> [--profile portra-400] [--tone cinematic]
               [--scanner flextight] [--wb midtoneWeighted]
               [--crop auto|manual] [--16bit] [--format tiff|jpeg]
-negfix analyze <input>                      # dump analysis JSON (d_min/d_max/wb)
-negfix presets list|show <id>
-negfix profile-fit <target.tif> <source.tif>  # (v2) calibrage de profil depuis une paire
+curve analyze <input>                      # dump analysis JSON (d_min/d_max/wb)
+curve presets list|show <id>
+curve profile-fit <target.tif> <source.tif>  # (v2) calibrage de profil depuis une paire
 ```
 
 Parallélisme : `rayon` sur les images et sur les étapes par lot. Annulable (ctrl-c propre), barre de progression (`indicatif`).

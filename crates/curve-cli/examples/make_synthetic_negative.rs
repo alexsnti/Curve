@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use negfix_io::{save_rgb16, Rgb16};
+use curve_io::{save_rgb16, Rgb16};
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<String> = std::env::args().collect();

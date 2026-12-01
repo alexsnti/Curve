@@ -1,9 +1,9 @@
 //! Diagnostic end-to-end : scan synthétique avec bordure de film (base orange)
 //! -> pipeline complet (bordure activée) -> erreur de restitution par canal.
 //!
-//! Usage : cargo run --release -p negfix-cli --example diag_convert
+//! Usage : cargo run --release -p curve-cli --example diag_convert
 
-use negfix_core::{
+use curve_core::{
     compose_luts, ConvertNegative, ConvertOptions, EncodeOutput, Image3, Linearize,
     Pipeline, PreSaturation, ToneCurveApply, TonePreset,
 };
@@ -68,8 +68,8 @@ fn main() {
     let mut img = Image3 { w, h, data: scan };
     let opts = ConvertOptions::default(); // border on, WB dynamic
     // sonde noir : pixel-set commun
-    let y = negfix_core::luminance_map(&img);
-    let y_dark = negfix_core::dark_quantile_excluding_spike(y.par_iter().copied(), 0.0002);
+    let y = curve_core::luminance_map(&img);
+    let y_dark = curve_core::dark_quantile_excluding_spike(y.par_iter().copied(), 0.0002);
     let y_floor = 10f32.powf(-3.4f32);
     let set: Vec<usize> = (0..n).filter(|&i| y[i] <= y_dark * 1.03 && y[i] >= y_floor).collect();
     let med = |vals: &mut Vec<f32>| -> f32 {
@@ -92,10 +92,10 @@ fn main() {
         med(&mut b)
     );
 
-    let a_probe = negfix_core::analyze(&img, &opts);
+    let a_probe = curve_core::analyze(&img, &opts);
     let mut opts_off = opts;
     opts_off.detect_border = false;
-    let a_off = negfix_core::analyze(&img, &opts_off);
+    let a_off = curve_core::analyze(&img, &opts_off);
     // sonde indépendante : quantiles calculés ici même, par tri d'échantillon
     for c in 0..3 {
         let plane: Vec<f32> = img.data[c * n..(c + 1) * n].to_vec();
@@ -131,7 +131,7 @@ fn main() {
         .push(Box::new(ToneCurveApply { luts: compose_luts(None, TonePreset::Linear) }))
         .push(Box::new(EncodeOutput))
         .execute(&mut img);
-    println!("analyse : {}", negfix_core::LAST_ANALYSIS.lock().unwrap());
+    println!("analyse : {}", curve_core::LAST_ANALYSIS.lock().unwrap());
 
     // comparaison : sortie gamma 2.2 vs scène attendue (bornée) encodée gamma 2.2
     let mut err = [0f64; 3];
@@ -164,7 +164,7 @@ fn main() {
             side[3 * (n + i) + c] = converted[3 * i + c];
         }
     }
-    negfix_io::tifout::save_tiff_rgb16_icc(
+    curve_io::tifout::save_tiff_rgb16_icc(
         std::path::Path::new("tests/diag-expected_vs_converted.tif"),
         w * 2,
         h,

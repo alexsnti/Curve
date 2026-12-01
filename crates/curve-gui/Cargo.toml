@@ -1,10 +1,10 @@
 [package]
-name = "negfix-gui"
+name = "curve-gui"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-negfix-core = { path = "../negfix-core" }
-negfix-io = { path = "../negfix-io" }
+curve-core = { path = "../curve-core" }
+curve-io = { path = "../curve-io" }
 eframe = "0.29"
 rfd = "0.15"

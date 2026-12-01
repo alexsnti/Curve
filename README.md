@@ -1,4 +1,6 @@
-# negfix
+# Curve
+
+> Analog photography is expensive enough, treatment should be free.
 
 Convertisseur de négatifs photographiques scannés (Rust). Spec complète : [`SPEC.md`](SPEC.md).
 
@@ -18,7 +20,7 @@ M0→M4 livrés :
 ## Usage GUI
 
 ```powershell
-target\release\negfix-gui.exe
+target\release\curve-gui.exe
 ```
 
 Aperçu interactif (thumb 720 px) : ouverture de scan, bascule Négatif/Positif, réglages live
@@ -34,10 +36,10 @@ n'est pas appliqué, la teinte est neutralisée par le WB du pipeline.
 ## Usage CLI
 
 ```powershell
-target\release\negfix.exe convert scan.tif -o positif.tif
-target\release\negfix.exe convert scan.RAF -o positif.tif --film portra-400 --tone cinematic
-target\release\negfix.exe convert scan.tif -o positif.tif --color bw --scanner flextight
-target\release\negfix.exe convert scan.tif -o positif.tif --wb midtone --color-separation 1.3 --no-border
+target\release\curve.exe convert scan.tif -o positif.tif
+target\release\curve.exe convert scan.RAF -o positif.tif --film portra-400 --tone cinematic
+target\release\curve.exe convert scan.tif -o positif.tif --color bw --scanner flextight
+target\release\curve.exe convert scan.tif -o positif.tif --wb midtone --color-separation 1.3 --no-border
 ```
 
 ## Tests
@@ -46,14 +48,14 @@ target\release\negfix.exe convert scan.tif -o positif.tif --wb midtone --color-s
 cargo test --workspace
 ```
 
-Les tests clés (negfix-core) simulent un négatif **physique** (courbe H&D : une scène claire
+Les tests clés (curve-core) simulent un négatif **physique** (courbe H&D : une scène claire
 donne un film dense, gammas de couches différents) :
 
 - `roundtrip_physical_negative` : reconstruit la scène linéaire, erreur moyenne < 0.01 ;
 - `inversion_is_increasing_and_neutral` : une scène plus claire sort plus claire, un gris reste gris ;
 - `bw_inversion_is_increasing` : idem en N&B.
 
-Diagnostics : `cargo run --release -p negfix-cli --example physical_check` (rampe de gris par
+Diagnostics : `cargo run --release -p curve-cli --example physical_check` (rampe de gris par
 mode d'inversion) et `--example diag_convert` (bout en bout avec bordure de film).
 
 ## Inversion (mode densité, défaut)
@@ -68,9 +70,9 @@ s'appliquent ensuite dans le domaine encodé (γ 2.2).
 
 | Crate | Rôle |
 |---|---|
-| `negfix-core` | pipeline d'étapes, analyse de densités, inversion, WB — zéro IO |
-| `negfix-io` | chargement/sauvegarde RGB16 TIFF/JPEG |
-| `negfix-cli` | CLI `convert`, exemples |
+| `curve-core` | pipeline d'étapes, analyse de densités, inversion, WB — zéro IO |
+| `curve-io` | chargement/sauvegarde RGB16 TIFF/JPEG |
+| `curve-cli` | CLI `convert`, exemples |
 
 ## Prochaines étapes (spec §8)
 

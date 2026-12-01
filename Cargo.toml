@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/negfix-core",
-    "crates/negfix-io",
-    "crates/negfix-cli",
-    "crates/negfix-gui",
+    "crates/curve-core",
+    "crates/curve-io",
+    "crates/curve-cli",
+    "crates/curve-gui",
 ]
 
 [workspace.package]

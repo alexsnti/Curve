@@ -3,13 +3,13 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-use negfix_core::{
+use curve_core::{
     compose_luts, film_profile, scanner_gamma, AutoTone, ColorModel, ConvertNegative, ConvertOptions, EncodeOutput,
     Image3, InversionMode, Linearize, Pipeline, Retouch, RetouchApply, ToneCurveApply, TonePreset, WBMode,
 };
 
 #[derive(Parser)]
-#[command(name = "negfix", version, about = "Convertisseur de négatifs scannés")]
+#[command(name = "curve", version, about = "Curve — analog photography is expensive enough, treatment should be free")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -75,7 +75,7 @@ fn run_convert(
     color: ColorModel,
     wb: WBMode,
     color_separation: f32,
-    film: Option<&'static negfix_core::FilmProfile>,
+    film: Option<&'static curve_core::FilmProfile>,
     tone: TonePreset,
     detect_border: bool,
     inversion: InversionMode,
@@ -105,7 +105,7 @@ fn run_convert(
         ..Default::default()
     };
 
-    let src = negfix_io::load_rgb16(&input)?;
+    let src = curve_io::load_rgb16(&input)?;
     let mut img = Image3::from_rgb16(src.w, src.h, &src.data);
 
     Pipeline::new()
@@ -117,8 +117,8 @@ fn run_convert(
         .push(Box::new(RetouchApply { settings: retouch }))
         .execute(&mut img);
 
-    let out = negfix_io::Rgb16 { w: img.w, h: img.h, data: img.to_rgb16() };
-    negfix_io::save_rgb16(&output, &out)?;
+    let out = curve_io::Rgb16 { w: img.w, h: img.h, data: img.to_rgb16() };
+    curve_io::save_rgb16(&output, &out)?;
     eprintln!("OK : {} ({}x{}) -> {}", input.display(), img.w, img.h, output.display());
     Ok(())
 }
@@ -161,7 +161,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             let retouch = match &preset {
                 Some(path) => {
                     let bytes = std::fs::read(path)?;
-                    let parsed = negfix_core::parse_preset(&String::from_utf8_lossy(&bytes))?;
+                    let parsed = curve_core::parse_preset(&String::from_utf8_lossy(&bytes))?;
                     for feature in &parsed.ignored {
                         eprintln!("preset : réglage non pris en charge : {feature}");
                     }
@@ -186,14 +186,14 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             )
         }
         Commands::DecodeRaw { input, out } => {
-            let img = match negfix_io::load_rgb16(&input) {
+            let img = match curve_io::load_rgb16(&input) {
                 Ok(img) => img,
                 Err(e) => {
                     eprintln!("échec décodage : {e}");
                     std::process::exit(1);
                 }
             };
-            negfix_io::write_raw16_bin(&out, &img)?;
+            curve_io::write_raw16_bin(&out, &img)?;
             Ok(())
         }
     }

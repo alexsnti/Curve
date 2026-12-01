@@ -1,6 +1,6 @@
 //! Bench de vitesse de la dématisation : mosaic f32 Bayer 26 Mpx.
 
-use negfix_io::raw::{build_interp_plan, demosaic_window};
+use curve_io::raw::{build_interp_plan, demosaic_window};
 use std::time::Instant;
 
 static PATTERN: [[usize; 2]; 2] = [[0, 1], [1, 2]];

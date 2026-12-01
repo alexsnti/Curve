@@ -1,10 +1,10 @@
 [package]
-name = "negfix-io"
+name = "curve-io"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-negfix-core = { path = "../negfix-core" }
+curve-core = { path = "../curve-core" }
 image = "0.25"
 rawler = "0.8"
 rayon = "1"

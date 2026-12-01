@@ -1,6 +1,6 @@
 //! Teste la détection de cadre sur un dossier de scans et écrit une planche de contrôle.
 //! Usage : autocrop_sheet <dossier> <sortie.jpg>
-use negfix_io::{autocrop::detect_frame, load_rgb16, Rgb16};
+use curve_io::{autocrop::detect_frame, load_rgb16, Rgb16};
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -17,7 +17,7 @@ fn main() {
     let mut sheet = vec![20u16; 3 * sw * sh];
     for (k, f) in files.iter().enumerate() {
         let img = load_rgb16(f).unwrap();
-        let th = negfix_io::thumbnail_rgb16(&img, cell as u32 - 8);
+        let th = curve_io::thumbnail_rgb16(&img, cell as u32 - 8);
         let (tw, th_h) = (th.w as usize, th.h as usize);
         let (ox, oy) = ((k % cols) * cell + 4, (k / cols) * cell + 4);
         let crop = detect_frame(&img);
@@ -51,5 +51,5 @@ fn main() {
     }
     // la planche est en 16 bits linéaires : on l'encode pour la rendre lisible
     let data: Vec<u16> = sheet.iter().map(|&v| ((v as f32 / 65535.0).powf(1.0 / 2.2) * 65535.0) as u16).collect();
-    negfix_io::save_rgb16(std::path::Path::new(&a[2]), &Rgb16 { w: sw as u32, h: sh as u32, data }).unwrap();
+    curve_io::save_rgb16(std::path::Path::new(&a[2]), &Rgb16 { w: sw as u32, h: sh as u32, data }).unwrap();
 }

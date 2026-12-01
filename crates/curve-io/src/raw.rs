@@ -260,14 +260,14 @@ pub fn load_raw(path: &Path) -> Result<Rgb16, String> {
                 data = apply_matrix(data, &m);
             }
             None => {
-                eprintln!("[negfix] matrice colorimétrique du boîtier indisponible/valide : RGB capteur conservé");
+                eprintln!("[curve] matrice colorimétrique du boîtier indisponible/valide : RGB capteur conservé");
             }
         }
     }
     let t_build = t2.elapsed();
     let t_build = t2.elapsed();
     eprintln!(
-        "[negfix] RAW {}x{} (crop {}x{}) : decode {:.2}s, normalisation {:.2}s, demosaic {:.2}s",
+        "[curve] RAW {}x{} (crop {}x{}) : decode {:.2}s, normalisation {:.2}s, demosaic {:.2}s",
         full_w, full_h, sw, sh, t_decode.as_secs_f32(), t_scale.as_secs_f32(), t_build.as_secs_f32()
     );
 

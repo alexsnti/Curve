@@ -1,7 +1,7 @@
 //! Essai de détection de poussières : points clairs, petits et isolés sur le positif.
 //! Usage : dust_sheet <dossier> <sortie.jpg> [seuil] [aire_max]
-use negfix_core::*;
-use negfix_io::{autocrop::detect_frame, load_rgb16, CropNorm, Rgb16};
+use curve_core::*;
+use curve_io::{autocrop::detect_frame, load_rgb16, CropNorm, Rgb16};
 
 /// Moyenne glissante carrée par tables de sommes (bords répétés).
 fn box_mean(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
@@ -48,10 +48,10 @@ fn main() {
         // même cadre que l'app : détection, sinon image entière
         let crop = detect_frame(&full).map(|c| CropNorm { x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1 });
         let src = match crop {
-            Some(c) => negfix_io::crop_rgb16(&full, c),
+            Some(c) => curve_io::crop_rgb16(&full, c),
             None => full.clone(),
         };
-        let th: Rgb16 = negfix_io::thumbnail_rgb16(&src, 1200);
+        let th: Rgb16 = curve_io::thumbnail_rgb16(&src, 1200);
         let (w, h) = (th.w as usize, th.h as usize);
         let mut img = Image3::from_rgb16(th.w, th.h, &th.data);
         Pipeline::new()
@@ -150,5 +150,5 @@ fn main() {
             }
         }
     }
-    negfix_io::save_rgb16(std::path::Path::new(&a[2]), &Rgb16 { w: sw as u32, h: sh as u32, data: sheet }).unwrap();
+    curve_io::save_rgb16(std::path::Path::new(&a[2]), &Rgb16 { w: sw as u32, h: sh as u32, data: sheet }).unwrap();
 }

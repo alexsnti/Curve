@@ -1,5 +1,5 @@
 [package]
-name = "negfix-core"
+name = "curve-core"
 version.workspace = true
 edition.workspace = true
 

@@ -15,10 +15,10 @@ pub use raw::Rgb16;
 
 static LOG_FIRST: AtomicBool = AtomicBool::new(false);
 
-/// Journal append-only dans %TEMP%\negfix\log.txt — survivant aux crash.
+/// Journal append-only dans %TEMP%\curve\log.txt — survivant aux crash.
 pub fn log(msg: &str) {
     use std::io::Write;
-    let dir = std::env::temp_dir().join("negfix");
+    let dir = std::env::temp_dir().join("curve");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
@@ -30,7 +30,7 @@ pub fn log(msg: &str) {
             .map(|d| format!("{}.{:03}", d.as_secs(), d.subsec_millis()))
             .unwrap_or_else(|_| "?".into());
         let line = if first {
-            format!("==== negfix log start {} ====\n", ts)
+            format!("==== curve log start {} ====\n", ts)
         } else {
             String::new()
         };

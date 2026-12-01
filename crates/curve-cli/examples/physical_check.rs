@@ -7,9 +7,9 @@
 //! Affiche, pour une rampe de gris de la scène (en diaphs), la sortie encodée
 //! de chaque mode d'inversion. Une inversion correcte est croissante et neutre.
 //!
-//! Usage : cargo run --release -p negfix-cli --example physical_check
+//! Usage : cargo run --release -p curve-cli --example physical_check
 
-use negfix_core::{
+use curve_core::{
     compose_luts, film_profile, AutoTone, ConvertNegative, ConvertOptions, EncodeOutput, Image3, InversionMode,
     Pipeline, ToneCurveApply, TonePreset, WBMode,
 };
