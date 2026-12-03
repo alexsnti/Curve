@@ -23,6 +23,7 @@ for bin in curve-gui curve; do
     "target/x86_64-apple-darwin/release/$bin"
 done
 sed "s/__VERSION__/$VERSION/g" installer/macos/Info.plist > "$APP/Contents/Info.plist"
+cp assets/icon/curve.icns "$APP/Contents/Resources/curve.icns"
 
 # ad-hoc signature: required to run an arm64 binary (lipo invalidates the original signature)
 codesign --force --deep --sign - "$APP"

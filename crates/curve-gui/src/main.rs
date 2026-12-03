@@ -3259,6 +3259,11 @@ fn export_sync(
     curve_io::save_rgb16(path, &Rgb16 { w: img.w, h: img.h, data: img.to_rgb16() })
 }
 
+/// Icon of the window and the taskbar (the executable's own icon is set in `build.rs`).
+fn window_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon/curve.png")).unwrap_or_default()
+}
+
 fn main() -> Result<(), eframe::Error> {
     i18n::load_pref();
     curve_io::log("GUI: starting");
@@ -3271,7 +3276,8 @@ fn main() -> Result<(), eframe::Error> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 880.0])
             .with_min_inner_size([980.0, 620.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native(

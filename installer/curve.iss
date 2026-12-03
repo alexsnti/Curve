@@ -16,6 +16,7 @@ AppSupportURL=https://github.com/alexsnti/Curve/issues
 DefaultDirName={autopf}\Curve
 DefaultGroupName=Curve
 UninstallDisplayIcon={app}\curve-gui.exe
+SetupIconFile=..\assets\icon\curve.ico
 OutputDir=..\dist
 OutputBaseFilename=Curve-Setup-{#AppVersion}
 Compression=lzma2

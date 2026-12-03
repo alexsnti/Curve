@@ -8,3 +8,6 @@ curve-core = { path = "../curve-core" }
 curve-io = { path = "../curve-io" }
 eframe = "0.29"
 rfd = "0.15"
+
+[build-dependencies]
+winresource = "0.1"
