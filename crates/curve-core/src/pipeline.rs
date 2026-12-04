@@ -1,6 +1,9 @@
 //! Stage pipeline and negative -> positive conversions.
 
 use crate::image::Image3;
+use crate::print::{
+    auto_lights, measure_print, PrintMeasure, PrintSettings, PrintStage, MID_GRAY_DENSITY,
+};
 use crate::stages::FilmAnalysis;
 use crate::stages::{
     analyze, dark_quantile_excluding_spike, luminance, slice_quantile, value_quantile,
@@ -184,6 +187,11 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions, analysis: Option<&F
         );
     }
 
+    if opts.inversion == InversionMode::Print {
+        print_negative(img, opts, &a);
+        return; // the filtration is the white balance
+    }
+
     // per-channel inversion (parallel)
     let ([dr0, dg0, db0], [dr1, dg1, db1]) = (a.d_min, a.d_max);
     let ([br0, bg0, bb0], [bk0, bk1, bk2]) = (a.base_val, a.black_val);
@@ -228,6 +236,7 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions, analysis: Option<&F
                         *v = x.powf(2.2);
                     });
                 }
+                InversionMode::Print => unreachable!("handled by print_negative"),
             }
         });
 
@@ -242,6 +251,102 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions, analysis: Option<&F
         WBMode::Shadow => zone_wb(img, 0.25),
         WBMode::Highlight => zone_wb(img, 0.75),
     }
+}
+
+/// Density-domain matrix applied to the relative negative densities before
+/// printing: layer balance (diagonal), then color separation (pushes each
+/// channel away from the mean of the three, gray unchanged), then the
+/// user's unmixing matrix.
+fn print_unmix(opts: &ConvertOptions, bal: [f32; 3]) -> [[f32; 3]; 3] {
+    let s = opts.color_separation;
+    let off = (1.0 - s) / 3.0;
+    let mut sep_bal = [[0f32; 3]; 3];
+    for (i, row) in sep_bal.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = (if i == j { s + off } else { off }) * bal[j];
+        }
+    }
+    let u = &opts.print.neg_unmix;
+    let mut m = [[0f32; 3]; 3];
+    for (i, row) in m.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = (0..3).map(|k| u[i][k] * sep_bal[k][j]).sum();
+        }
+    }
+    m
+}
+
+/// Print settings as the pipeline uses them on this negative (linear
+/// transmittance, after `Linearize`): the user settings with the unmixing
+/// matrix built from the layer balance and the color separation. Also
+/// returns the image measures (layer balance, reference density): the roll
+/// reference when the options carry one, else taken from the analysis when
+/// it carries them, so that every render sharing an
+/// analysis (preview, export) prints the same way, otherwise measured on
+/// `img`. Calibration uses it to sample the chart as the conversion sees it.
+pub fn print_settings_for(
+    img: &Image3,
+    opts: &ConvertOptions,
+    a: &FilmAnalysis,
+) -> (PrintSettings, PrintMeasure) {
+    let m = opts
+        .print_reference
+        .or(a.print)
+        .unwrap_or_else(|| measure_print(img, a.d_min));
+    let bal = if opts.print_balance {
+        m.balance
+    } else {
+        [1.0; 3]
+    };
+    let mut settings = opts.print;
+    settings.neg_unmix = print_unmix(opts, bal);
+    (settings, PrintMeasure { balance: bal, ..m })
+}
+
+/// Print rendering: the negative, in density relative to its base, filters
+/// the light of the paper model. Output: linear reflectance relative to the
+/// paper white.
+fn print_negative(img: &mut Image3, opts: &ConvertOptions, a: &FilmAnalysis) {
+    let (mut settings, m) = print_settings_for(img, opts, a);
+    let (bal, dn_ref) = (m.balance, m.dn_ref);
+    let mut auto_note = String::from("manual");
+    if opts.print_auto {
+        match auto_lights(
+            &opts.paper,
+            &settings,
+            dn_ref,
+            MID_GRAY_DENSITY,
+            opts.print_lock_cyan,
+        ) {
+            Some((exposure, light)) => {
+                settings.exposure += exposure;
+                for (l, auto) in settings.light.iter_mut().zip(light) {
+                    *l += auto;
+                }
+                auto_note = format!(
+                    "auto ref=[{:.2} {:.2} {:.2}] balance=[{:.3} 1 {:.3}]",
+                    dn_ref[0], dn_ref[1], dn_ref[2], bal[0], bal[2]
+                );
+            }
+            None => auto_note = String::from("auto failed (target out of paper range)"),
+        }
+    }
+    if let Ok(mut rep) = LAST_ANALYSIS.lock() {
+        rep.push_str(&format!(
+            " print: {auto_note} exposure={:.3} light=[{:.3} {:.3} {:.3}] grade={:.2}",
+            settings.exposure,
+            settings.light[0],
+            settings.light[1],
+            settings.light[2],
+            settings.grade,
+        ));
+    }
+    PrintStage {
+        paper: opts.paper,
+        settings,
+        d_min: a.d_min,
+    }
+    .run(img);
 }
 
 // B&W negative ---------------------------------------------------------------
@@ -647,6 +752,137 @@ mod tests {
                 "color cast at x={x}: {r} {g} {b}"
             );
         }
+    }
+
+    /// Print rendering of a gray scene shot on a film with unbalanced layer
+    /// gammas: increasing, neutral (layer balance + auto filtration), and
+    /// covering the paper range from near black to near white.
+    #[test]
+    fn print_mode_gray_scene_is_neutral() {
+        let (w, h, base_rows) = (128usize, 8usize, 1usize);
+        let mut img = physical_negative(w, h, base_rows, 1.0 / 128.0);
+        let opts = ConvertOptions {
+            detect_border: false,
+            inversion: InversionMode::Print,
+            color_separation: 1.0,
+            ..Default::default()
+        };
+        assert!(opts.renders_print());
+        Pipeline::new()
+            .push(Box::new(ConvertNegative {
+                opts,
+                analysis: None,
+            }))
+            .execute(&mut img);
+        let n = img.plane_len();
+        let y = 4;
+        for x in 1..w {
+            let i = y * w + x;
+            let (r, g, b) = (img.data[i], img.data[n + i], img.data[2 * n + i]);
+            assert!(g >= img.data[n + i - 1], "not increasing at x={x}");
+            let m = (r + g + b) / 3.0;
+            if m > 0.01 {
+                let spread = (r - m).abs().max((g - m).abs()).max((b - m).abs()) / m;
+                assert!(spread < 0.03, "color cast at x={x}: {r} {g} {b}");
+            }
+        }
+        let (lo, hi) = (img.data[n + y * w + 1], img.data[n + y * w + w - 1]);
+        assert!(lo < 0.05, "shadows not dark enough: {lo}");
+        assert!(hi > 0.6, "highlights not bright enough: {hi}");
+    }
+
+    /// Roll printing: two frames of one roll (a dark scene, a bright one)
+    /// share a patch of the same negative density. Filtered frame by frame,
+    /// the patch prints at different brightness (each frame's midtones are
+    /// neutralized); with the roll reference it prints identically.
+    #[test]
+    fn roll_reference_prints_a_density_the_same_on_every_frame() {
+        // one row: film base, then a scene log-exposure ramp, then the shared patch
+        let frame = |lo: f32, hi: f32| {
+            let (w, base, n_ramp) = (120usize, 12usize, 100usize);
+            let d_min = [0.25f32, 0.65, 0.90];
+            let gamma = [0.68f32, 0.60, 0.52];
+            let mut img = Image3::new(w as u32, 1);
+            for x in 0..w {
+                let log_h = if x < base {
+                    0.0
+                } else if x < base + n_ramp {
+                    lo + (hi - lo) * (x - base) as f32 / (n_ramp - 1) as f32
+                } else {
+                    1.2 // shared patch
+                };
+                for c in 0..3 {
+                    img.data[c * w + x] = 10f32.powf(-(d_min[c] + gamma[c] * log_h));
+                }
+            }
+            img
+        };
+        let opts = ConvertOptions {
+            detect_border: false,
+            inversion: InversionMode::Print,
+            ..Default::default()
+        };
+        let (dark, bright) = (frame(0.2, 1.3), frame(1.0, 2.1));
+        let render = |img: &Image3, opts: ConvertOptions| {
+            let mut out = img.clone();
+            Pipeline::new()
+                .push(Box::new(ConvertNegative {
+                    opts,
+                    analysis: None,
+                }))
+                .execute(&mut out);
+            let w = out.plane_len();
+            [out.data[w - 1], out.data[2 * w - 1], out.data[3 * w - 1]]
+        };
+        // frame by frame: the shared patch differs a lot
+        let (a, b) = (render(&dark, opts), render(&bright, opts));
+        assert!((a[1] - b[1]).abs() / a[1].max(b[1]) > 0.3, "{a:?} vs {b:?}");
+        // roll reference from both frames' own measures
+        let measure = |img: &Image3| analyze(img, &opts).print.unwrap();
+        let reference = crate::print::roll_reference(&[measure(&dark), measure(&bright)]);
+        let roll = ConvertOptions {
+            print_reference: reference,
+            ..opts
+        };
+        let (a, b) = (render(&dark, roll), render(&bright, roll));
+        for c in 0..3 {
+            assert!((a[c] - b[c]).abs() < 2e-3, "channel {c}: {a:?} vs {b:?}");
+        }
+        // the brighter scene stays brighter on the roll print
+        let mid = |img: &Image3| {
+            let mut out = img.clone();
+            Pipeline::new()
+                .push(Box::new(ConvertNegative {
+                    opts: roll,
+                    analysis: None,
+                }))
+                .execute(&mut out);
+            out.data[120 + 60] // green, middle of the ramp
+        };
+        assert!(mid(&bright) > mid(&dark));
+    }
+
+    /// Print mode only applies to color negatives: B&W keeps its path.
+    #[test]
+    fn print_mode_leaves_bw_unchanged() {
+        let run = |inversion| {
+            let mut img = physical_negative(32, 8, 1, 1.0 / 128.0);
+            let opts = ConvertOptions {
+                color_model: ColorModel::NegativeBW,
+                detect_border: false,
+                inversion,
+                ..Default::default()
+            };
+            assert!(!opts.renders_print());
+            Pipeline::new()
+                .push(Box::new(ConvertNegative {
+                    opts,
+                    analysis: None,
+                }))
+                .execute(&mut img);
+            img.data
+        };
+        assert_eq!(run(InversionMode::Print), run(InversionMode::Density));
     }
 
     #[test]

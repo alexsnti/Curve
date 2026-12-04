@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 use curve_core::{
     calib, compose_luts, film_profile, scanner_gamma, AutoTone, ColorModel, ConvertNegative,
     ConvertOptions, EncodeOutput, HueLook, HueLookStage, Image3, InversionMode, Linearize,
-    Pipeline, Retouch, RetouchApply, ToneCurveApply, TonePreset, WBMode,
+    PaperModel, Pipeline, PrintSettings, Retouch, RetouchApply, ToneCurveApply, TonePreset, WBMode,
 };
 
 #[derive(Parser)]
@@ -53,12 +53,32 @@ enum Commands {
         /// Disables film border detection.
         #[arg(long)]
         no_border: bool,
-        /// Inversion domain: density | linear
+        /// Rendering: linear | density (scene reconstruction + tone curve)
+        /// | print (simulated color print; --film, --tone, auto-tone and --wb
+        /// are not used, the paper and its filtration carry tone and color).
         #[arg(long, default_value = "linear")]
         invert: String,
         /// Disables auto-tone (bounded gamma, NLP-style).
         #[arg(long)]
         no_auto_tone: bool,
+        /// Print mode: paper: built-in id (curve-ra4) or a JSON file
+        /// (written by `calib --model print --fit --paper-out`, or its --out report).
+        #[arg(long, default_value = "curve-ra4")]
+        paper: String,
+        /// Print mode: exposure correction in stops (+1 = darker print).
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        print_exposure: f32,
+        /// Print mode: paper contrast multiplier (grade), 1.0 = nominal.
+        #[arg(long, default_value_t = 1.0)]
+        grade: f32,
+        /// Print mode: filtration correction, "C,M,Y" in density
+        /// (0.10 = 10 CC; more Y = less blue light = bluer print).
+        #[arg(long, value_name = "C,M,Y", allow_hyphen_values = true)]
+        filter: Option<String>,
+        /// Print mode: disables the automatic filtration (neutral midtones);
+        /// --print-exposure and --filter then set the absolute values.
+        #[arg(long)]
+        no_auto_filter: bool,
         /// Lightroom preset (.xmp or .lrtemplate) applied after conversion.
         #[arg(long)]
         preset: Option<PathBuf>,
@@ -103,7 +123,19 @@ enum Commands {
         /// Inversion domain for the negative conversion: density | linear
         #[arg(long, default_value = "linear")]
         invert: String,
-        /// Optimizer budget (Nelder-Mead iterations).
+        /// Model measured/fitted on a negative scan: profile (tone-curve
+        /// film profile) | print (paper model of the print rendering)
+        #[arg(long, default_value = "profile")]
+        model: String,
+        /// Print model: paper used for the report and as the fit seed:
+        /// built-in id (curve-ra4) or a JSON file.
+        #[arg(long, default_value = "curve-ra4")]
+        paper: String,
+        /// Print model: writes the fitted paper (JSON), usable with
+        /// `convert --invert print --paper <file>`.
+        #[arg(long)]
+        paper_out: Option<PathBuf>,
+        /// Optimizer budget (Nelder-Mead iterations; print model: per restart).
         #[arg(long, default_value_t = 600)]
         iters: usize,
         /// Writes the full machine report (JSON).
@@ -135,6 +167,7 @@ fn run_convert(
     auto_tone: bool,
     retouch: Retouch,
     look: HueLook,
+    print: PrintArgs,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let gamma = match gamma_in {
         Some(g) => g,
@@ -156,13 +189,19 @@ fn run_convert(
         detect_border,
         inversion,
         auto_tone,
+        paper: print.paper,
+        print: print.settings,
+        print_auto: print.auto,
         ..Default::default()
     };
+    if inversion == InversionMode::Print && color != ColorModel::Negative {
+        eprintln!("print rendering applies to color negatives: using the tone curve instead");
+    }
 
     let src = curve_io::load_rgb16(&input)?;
     let mut img = Image3::from_rgb16(src.w, src.h, &src.data);
 
-    Pipeline::new()
+    let mut pipeline = Pipeline::new()
         .push(Box::new(Linearize {
             gamma_in: opts.gamma_in,
         }))
@@ -170,14 +209,24 @@ fn run_convert(
             opts,
             analysis: None,
         }))
-        .push(Box::new(HueLookStage { look }))
-        .push(Box::new(ToneCurveApply {
-            luts: compose_luts(film, tone),
-        }))
-        .push(Box::new(AutoTone))
+        .push(Box::new(HueLookStage { look }));
+    // in print mode the paper carries the tone: no tone curve, no auto-tone
+    if !opts.renders_print() {
+        pipeline = pipeline
+            .push(Box::new(ToneCurveApply {
+                luts: compose_luts(film, tone),
+            }))
+            .push(Box::new(AutoTone));
+    }
+    pipeline
         .push(Box::new(EncodeOutput))
         .push(Box::new(RetouchApply { settings: retouch }))
         .execute(&mut img);
+    if opts.renders_print() {
+        if let Ok(rep) = curve_core::LAST_ANALYSIS.lock() {
+            eprintln!("{rep}");
+        }
+    }
 
     let out = curve_io::Rgb16 {
         w: img.w,
@@ -206,11 +255,17 @@ fn run_calib(
     scanner: String,
     wb: WBMode,
     inversion: InversionMode,
+    print_paper: Option<PaperModel>,
+    paper_out: Option<PathBuf>,
     iters: usize,
     out: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let src = curve_io::load_rgb16(&input)?;
     let mut img = Image3::from_rgb16(src.w, src.h, &src.data);
+    if let Some(paper) = print_paper {
+        let gamma_in = scanner_gamma(&scanner).ok_or(format!("unknown scanner: {scanner}"))?;
+        return run_calib_print(img, &corners, gamma_in, paper, fit, iters, out, paper_out);
+    }
 
     let mut fitted: Option<calib::FitResult> = None;
 
@@ -316,6 +371,112 @@ fn print_report(rep: &calib::Report) {
 }
 
 /// Hand-rolled JSON (curve-core stays dependency-free).
+/// `calib --model print`: samples the chart in negative density (relative to
+/// the film base, the print model's input), reports the paper, or fits it.
+#[allow(clippy::too_many_arguments)]
+fn run_calib_print(
+    mut img: Image3,
+    corners: &calib::Corners,
+    gamma_in: f32,
+    paper: PaperModel,
+    fit: bool,
+    iters: usize,
+    out: Option<PathBuf>,
+    paper_out: Option<PathBuf>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let opts = ConvertOptions {
+        gamma_in,
+        inversion: InversionMode::Print,
+        paper,
+        ..Default::default()
+    };
+    Pipeline::new()
+        .push(Box::new(Linearize { gamma_in }))
+        .execute(&mut img);
+    let analysis = curve_core::analyze(&img, &opts);
+    let (settings, measure) = curve_core::print_settings_for(&img, &opts, &analysis);
+    let balance = measure.balance;
+    let trans24 = calib::sample_chart(&img, corners)?;
+    let mut dn24 = [[0f32; 3]; 24];
+    for (dn, t) in dn24.iter_mut().zip(trans24) {
+        for c in 0..3 {
+            dn[c] = -t[c].clamp(1e-6, 1.0).log10() - analysis.d_min[c];
+        }
+    }
+    eprintln!(
+        "film base dmin=[{:.3} {:.3} {:.3}], layer balance=[{:.3} 1 {:.3}], Neutral 5 dn=[{:.3} {:.3} {:.3}]",
+        analysis.d_min[0], analysis.d_min[1], analysis.d_min[2], balance[0], balance[2],
+        dn24[calib::NEUTRAL_5][0], dn24[calib::NEUTRAL_5][1], dn24[calib::NEUTRAL_5][2],
+    );
+
+    let (report, fitted) = if fit {
+        let res = calib::fit_print(&dn24, &settings, &paper, iters);
+        let rep = calib::evaluate(&res.encoded, calib::Trc::Gamma22);
+        (rep, Some(res))
+    } else {
+        let (lin, _, _) = calib::print_chart(&paper, &settings, &dn24)
+            .ok_or("the paper cannot print the chart's Neutral 5 at its density")?;
+        let enc = lin.map(|v| v.map(|x| x.clamp(0.0, 1.0).powf(1.0 / 2.2)));
+        (calib::evaluate(&enc, calib::Trc::Gamma22), None)
+    };
+    print_report(&report);
+    println!("\n(chart filtration: Neutral 5 printed at its nominal density)");
+
+    let mut json_extra = String::new();
+    if let Some(res) = &fitted {
+        println!(
+            "\nfit: mean dE00 {:.2} -> {:.2} (max {:.2}, neutrals {:.2}) in {} iterations",
+            res.mean_before, res.mean_after, res.max_after, res.neutrals_after, res.iterations
+        );
+        println!(
+            "chart filtration: exposure {:.3}, light [{:.3} {:.3} {:.3}]",
+            res.exposure, res.light[0], res.light[1], res.light[2]
+        );
+        println!("\nfitted paper:\n{}", res.paper.to_json().trim_end());
+        if let Some(path) = &paper_out {
+            std::fs::write(path, res.paper.to_json())?;
+            eprintln!("wrote {}", path.display());
+        }
+        json_extra = format!(
+            ",\n  \"print_fit\": {{\"mean_before\": {:.3}, \"mean_after\": {:.3}, \"iterations\": {},\n    \"paper\": {}}}",
+            res.mean_before,
+            res.mean_after,
+            res.iterations,
+            res.paper.to_json().trim_end().replace('\n', "\n    ")
+        );
+    }
+    if let Some(path) = out {
+        let mut json = calib_json(&report, None);
+        // insert before the closing brace of the report object
+        let end = json.rfind('}').expect("calib_json writes an object");
+        json.insert_str(end - 1, &json_extra);
+        std::fs::write(&path, json)?;
+        eprintln!("wrote {}", path.display());
+    }
+    Ok(())
+}
+
+/// Paper by built-in id, or from a JSON file (paper or calib report).
+fn load_paper(arg: &str) -> Result<PaperModel, Box<dyn Error + Send + Sync>> {
+    if let Some(p) = curve_core::paper(arg) {
+        return Ok(p.model);
+    }
+    let path = std::path::Path::new(arg);
+    if !path.is_file() {
+        let ids: Vec<&str> = curve_core::PAPERS.iter().map(|p| p.id).collect();
+        return Err(format!(
+            "unknown paper: {arg} (built-in: {}; or a JSON file)",
+            ids.join(", ")
+        )
+        .into());
+    }
+    if std::fs::metadata(path)?.len() > curve_core::print::MAX_PAPER_BYTES as u64 {
+        return Err(format!("{arg}: paper file too large").into());
+    }
+    let text = std::fs::read_to_string(path)?;
+    PaperModel::from_json(&text).map_err(|e| format!("{arg}: {e}").into())
+}
+
 fn calib_json(rep: &calib::Report, fitted: Option<&calib::FitResult>) -> String {
     let mut s = String::from("{\n  \"patches\": [\n");
     for (i, p) in rep.patches.iter().enumerate() {
@@ -401,6 +562,27 @@ fn parse_look(
     Ok(look)
 }
 
+/// Print-mode settings from the command line.
+struct PrintArgs {
+    paper: PaperModel,
+    settings: PrintSettings,
+    auto: bool,
+}
+
+/// "C,M,Y" subtractive filtration in density -> per-layer light offsets
+/// (a filter of density f removes f of log-exposure from its layer).
+fn parse_filter(text: &str) -> Result<[f32; 3], Box<dyn Error + Send + Sync>> {
+    let vals: Vec<f32> = text
+        .split(',')
+        .map(|t| t.trim().parse::<f32>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("--filter: expected C,M,Y numbers, got {text:?}"))?;
+    match vals.as_slice() {
+        [c, m, y] if vals.iter().all(|v| v.abs() <= 2.0) => Ok([-c, -m, -y]),
+        _ => Err(format!("--filter: expected 3 values in -2..2, got {text:?}").into()),
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let cli = Cli::parse();
     match cli.command {
@@ -417,10 +599,32 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             no_border,
             invert,
             no_auto_tone,
+            paper,
+            print_exposure,
+            grade,
+            filter,
+            no_auto_filter,
             preset,
             hue_shift,
             sat_shift,
         } => {
+            let paper = load_paper(&paper)?;
+            if !(0.3..=3.0).contains(&grade) {
+                return Err(format!("--grade must be in 0.3..3, got {grade}").into());
+            }
+            let print = PrintArgs {
+                paper,
+                settings: PrintSettings {
+                    exposure: print_exposure * std::f32::consts::LOG10_2,
+                    grade,
+                    light: match &filter {
+                        Some(text) => parse_filter(text)?,
+                        None => [0.0; 3],
+                    },
+                    ..Default::default()
+                },
+                auto: !no_auto_filter,
+            };
             let look = parse_look(hue_shift.as_deref(), sat_shift.as_deref())?;
             let color = match color.as_str() {
                 "negative" => ColorModel::Negative,
@@ -451,6 +655,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             let inversion = match invert.as_str() {
                 "density" => InversionMode::Density,
                 "linear" => InversionMode::Linear,
+                "print" => InversionMode::Print,
                 other => return Err(format!("unknown inversion domain: {other}").into()),
             };
             let retouch = match &preset {
@@ -479,6 +684,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 !no_auto_tone,
                 retouch,
                 look,
+                print,
             )
         }
         Commands::Calib {
@@ -491,9 +697,25 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             scanner,
             wb,
             invert,
+            model,
+            paper,
+            paper_out,
             iters,
             out,
         } => {
+            let print_paper = match model.as_str() {
+                "profile" => None,
+                "print" => Some(load_paper(&paper)?),
+                other => return Err(format!("unknown model: {other} (profile|print)").into()),
+            };
+            if paper_out.is_some() && !(fit && print_paper.is_some()) {
+                return Err("--paper-out needs --model print --fit".into());
+            }
+            if print_paper.is_some() && !negative_scan {
+                return Err(
+                    "--model print works on the raw negative scan: add --negative-scan".into(),
+                );
+            }
             let corners = parse_corners(&corners)?;
             let trc = match trc.as_str() {
                 "srgb" => calib::Trc::Srgb,
@@ -530,6 +752,8 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 scanner,
                 wb,
                 inversion,
+                print_paper,
+                paper_out,
                 iters,
                 out,
             )

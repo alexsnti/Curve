@@ -203,3 +203,144 @@ reference, CIEDE2000 as the error metric.
 
 This pulls the "golden test" (§7.3) and `profile-fit` (§6) plans forward:
 the harness exists; each film stock now needs its own photographed chart.
+
+## 11. Print model (implemented)
+
+`curve-core::print`, third rendering mode `InversionMode::Print` (color
+negatives only; B&W and slides keep their paths). Instead of reconstructing
+the scene and shaping it with tone curves, the negative stays in density and
+filters the light of a parametric color paper, as in an RA-4 print. The paper
+carries the tone: in this mode `ToneCurveApply`, `AutoTone` and the
+statistical white balance are skipped (`ConvertOptions::renders_print`);
+`HueLookStage`, `EncodeOutput` and `RetouchApply` still run.
+
+### 11.1 Equations
+
+Per pixel, channel c ∈ {R, G, B}, after `Linearize` (V = linear transmittance):
+
+1. Negative density relative to the film base:
+   `dn_c = −log10(V_c) − d_min_c` (`d_min` from `FilmAnalysis`).
+2. Unmixing in density: `dn ← U · dn`, with
+   `U = neg_unmix · S(color_separation) · diag(balance)`.
+   - `balance_c`: least-squares slope of `dn_g` on `dn_c` over the frame,
+     through the film base, clamped 0.5–2 (`layer_balance`). Scanner
+     sensitivities differ from the paper's, so the layer contrasts seen by
+     the scanner are not balanced for printing.
+   - `S(s) = s·I + (1−s)/3·J`: the color separation as a matrix; rows sum to
+     1, a gray stays gray.
+   - `neg_unmix`: user matrix, identity by default.
+3. Paper log-exposure: `logE_c = exposure + light_c − dn_c` (enlarger
+   exposure and filtration as log-exposure offsets; a filter of density f
+   removes f from its layer).
+4. Dye amount per layer:
+   `a_c = d_max_c · ramp(grade · gamma_c · (logE_c − mid_c) / d_max_c)`.
+   `ramp`: 0 → 1, slope 1 on [−0.5, 0.5], soft toe (softplus of width
+   `toe`), soft shoulder (soft minimum with 1, width `shoulder`); strictly
+   increasing, bounded.
+5. Print density `Dp = M · a`. `M` (`dyes`): unit diagonal, non-negative
+   off-diagonals = each dye's absorption in the other channels.
+6. Output `10^(−Dp)`: linear reflectance relative to the paper white (1.0),
+   then `EncodeOutput` (gamma 2.2) as in the other modes.
+
+`PrintStage` evaluates step 4 through a 4096-entry LUT per layer (linear
+interpolation over logE), rayon-parallel per pixel.
+
+### 11.2 Parameters
+
+| Group | Parameters |
+|---|---|
+| Paper (`PaperModel`) | per layer `gamma, d_max, mid, toe, shoulder`; 6 off-diagonals of `dyes` |
+| Printer (`PrintSettings`) | `exposure` (log10), `grade`, `light[3]`, `neg_unmix` |
+| Options (`ConvertOptions`) | `paper`, `print`, `print_auto`, `print_lock_cyan`, `print_balance`, `print_reference` |
+
+Default paper `curve-ra4` (hand-set, uncalibrated): neutral D-max 2.4 —
+layer `d_max = M⁻¹ · [2.4, 2.4, 2.4]` — and every layer with the same curve
+shape scaled by its D-max (`gamma = 1.17 · d_max`), so a neutral exposure
+prints neutral from paper white to D-max. Neutral contrast ≈ 2.8.
+
+### 11.3 Filtration
+
+- **Automatic** (`print_auto`, default): the reference density `dn_ref` is
+  the weighted mean of the frame's densities around the median of the mean
+  density (`reference_density`, Gaussian window σ = 0.08). `auto_lights`
+  inverts M and each layer curve (bisection) so that `dn_ref` prints as a
+  neutral of density 0.745 (18 % gray). With `print_lock_cyan` (default) the
+  red light stays at 0 and the exposure absorbs it, as in a lab. The user's
+  `exposure` and `light` are added on top as corrections.
+- **Manual** (`print_auto = false`): `exposure` and `light` are absolute.
+- **Roll** (`print_reference`): the per-component median of the frames'
+  measures (`roll_reference` over `PrintMeasure {balance, dn_ref}`) replaces
+  each frame's own measure: one filtration for the whole roll, each frame
+  keeping its own corrections. Without it, every frame's midtones are
+  neutralized, which erases deliberate casts (a sunset) and exposure
+  differences.
+- **Preview = export**: `analyze` stores the frame's `PrintMeasure` in
+  `FilmAnalysis::print` when the options render a print, so every render
+  sharing an analysis (GUI preview at any size, export) prints identically.
+
+### 11.4 Calibration
+
+`curve calib <negative scan> --corners … --negative-scan --model print
+[--fit] [--paper <id|file>] [--paper-out paper.json] [--out report.json]`
+
+- Sampling at the model's input: `Linearize`, `analyze`, chart patches in
+  density relative to the film base, unmixing as in the conversion
+  (`print_settings_for`).
+- Chart filtration: for each candidate paper, the exposure and lights are
+  solved so that Neutral 5 prints at its nominal density
+  (`lights_for_density`). This removes the degeneracy between `mid` and the
+  filtration, so `mid` is not fitted.
+- `fit_print`: Nelder-Mead over 18 parameters (per layer gamma, d_max, toe,
+  shoulder; 6 off-diagonals), normalized steps, up to 3 restarts; objective
+  = mean ΔE00 + quadratic penalties outside the bounds (gamma 0.5–6, d_max
+  1–3.2, toe/shoulder 0.005–0.5, off-diagonals 0–0.5).
+- Output: §10 report on the printed patches, chart filtration, fitted paper
+  as JSON.
+
+### 11.5 Paper files
+
+`PaperModel::to_json` / `from_json`: `{"layers": [{gamma, d_max, mid, toe,
+shoulder} ×3], "dyes": [[…3] ×3]}`, layers and dye rows in R, G, B order.
+`from_json` also reads a `calib --out` report (`print_fit.paper`). No
+dependency: a minimal JSON reader (1 MiB max, depth 32). `validate` checks
+physical bounds (gamma 0.1–10, d_max 0.3–4, mid −3–3, toe/shoulder 0–1,
+dye diagonal 0.5–2, off-diagonals 0–1, invertible M). CLI `--paper` and the
+GUI's Print section take a built-in id or such a file.
+
+### 11.6 CLI and GUI
+
+- `curve convert … --invert print [--paper <id|file>] [--print-exposure
+  <stops>] [--grade <x>] [--filter C,M,Y] [--no-auto-filter]`; the analysis
+  line on stderr reports the filtration used.
+- GUI: Conversion → Print shows the Print section (paper + Load…, paper
+  exposure in stops, grade, yellow and magenta filters, Advanced: cyan
+  filter and automatic filtration, "Print the whole roll alike" / "This frame
+  alone") and hides contrast, print style, auto brightness, the curve plot
+  and white balance.
+
+### 11.7 Tests
+
+- `print`: ramp monotone and bounded; inverse curve round-trip; denser
+  negative → brighter print; straight-line slope = grade · gamma; a light
+  acts on its own layer; a gray wedge prints neutral (chroma < 1 %) at
+  grades 0.7/1/1.4, cyan locked or not; `PrintStage` = `print_pixel`; JSON
+  round-trip, report input, 9 kinds of malformed input; roll median.
+- `pipeline`: gray scene on unbalanced layers prints increasing and neutral;
+  B&W unchanged by the mode; a density shared by two frames of a roll prints
+  identically with the roll reference (and > 30 % apart without).
+- `calib`: a distorted paper is recovered from the default one (mean ΔE00
+  5.4 → 0.02).
+- `curve-gui`: Print preview neutral and increasing, measures cached with the
+  analysis; roll button shares the reference and the print settings.
+- Linear and Density outputs checked bit-identical to their pre-print
+  versions on a synthetic negative.
+
+### 11.8 Limits and next steps
+
+- Not yet validated on a real chart photographed on film: compare Print vs
+  the film-profile path in ΔE00 on the same scan.
+- A 3×3 dye matrix without spectral data limits very saturated colors.
+  Spectral data (datasheets or spectrophotometer measurements) would compute
+  M, the sensitivities and the curves instead of fitting them; only the
+  filling of `PaperModel` would change.
+- Roll printing is GUI-only (the CLI converts one frame at a time).

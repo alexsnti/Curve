@@ -20,8 +20,8 @@ use eframe::egui;
 use curve_core::{
     compose_luts, film_profile, AutoTone, ColorModel, ConvertNegative, ConvertOptions,
     EncodeOutput, FilmAnalysis, FilmProfile, HueLook, HueLookStage, Image3, InversionMode,
-    Linearize, Pipeline, ToneCurveApply, TonePreset, WBMode, HUE_LOOKS, LAST_ANALYSIS,
-    SCANNER_PRESETS,
+    Linearize, PaperModel, Pipeline, PrintMeasure, PrintSettings, ToneCurveApply, TonePreset,
+    WBMode, HUE_LOOKS, LAST_ANALYSIS, PAPERS, SCANNER_PRESETS,
 };
 use curve_core::{
     heal_spots, identity_curve, monotone_lut, parse_preset, Retouch, RetouchApply, Spot, HSL_BANDS,
@@ -124,8 +124,9 @@ struct RenderJob {
     analysis: AnalysisCache,
 }
 
-/// What the film analysis depends on: the reduced image and four settings.
-type AnalysisKey = (usize, u32, bool, u32, u32);
+/// What the film analysis depends on: the reduced image, four settings, and
+/// whether it renders a print (the analysis then carries the print measures).
+type AnalysisKey = (usize, u32, bool, u32, u32, bool);
 type AnalysisCache = Arc<std::sync::Mutex<Option<(AnalysisKey, Option<FilmAnalysis>)>>>;
 
 /// Film analysis of the kept area (`src`, already cropped). It is always measured on
@@ -163,6 +164,7 @@ fn cached_film_analysis(
         opts.detect_border,
         opts.white_q.to_bits(),
         opts.black_q.to_bits(),
+        opts.renders_print(),
     );
     if let Ok(guard) = cache.lock() {
         if let Some((k, a)) = guard.as_ref() {
@@ -238,18 +240,21 @@ fn render_preview(src: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
     } else {
         let opts = job.opts;
         let analysis = cached_film_analysis(&job.analysis, src, &opts);
-        Pipeline::new()
+        let mut pipeline = Pipeline::new()
             .push(Box::new(Linearize {
                 gamma_in: opts.gamma_in,
             }))
             .push(Box::new(ConvertNegative { opts, analysis }))
-            .push(Box::new(HueLookStage { look: job.look }))
-            .push(Box::new(ToneCurveApply {
-                luts: compose_luts(job.film, job.tone),
-            }))
-            .push(Box::new(AutoTone))
-            .push(Box::new(EncodeOutput))
-            .execute(&mut img);
+            .push(Box::new(HueLookStage { look: job.look }));
+        // print rendering: the paper carries the tone
+        if !opts.renders_print() {
+            pipeline = pipeline
+                .push(Box::new(ToneCurveApply {
+                    luts: compose_luts(job.film, job.tone),
+                }))
+                .push(Box::new(AutoTone));
+        }
+        pipeline.push(Box::new(EncodeOutput)).execute(&mut img);
     }
     let u16 = img.to_rgb16();
     let mut hist = Box::new([[0f32; HIST_BINS]; 3]);
@@ -309,6 +314,15 @@ struct Settings {
     retouch: Retouch,
     /// Name of the preset chosen in the Retouch tab (None = none).
     preset: Option<String>,
+    /// Print rendering: paper, its name (built-in id or file name), the
+    /// printer's corrections and the automatic filtration switch.
+    paper: PaperModel,
+    paper_name: String,
+    print: PrintSettings,
+    print_auto: bool,
+    /// Roll reference shared by the frames printed together (None: the
+    /// frame is filtered on its own midtones).
+    print_reference: Option<PrintMeasure>,
 }
 
 impl Default for Settings {
@@ -330,6 +344,11 @@ impl Default for Settings {
             look: HueLook::default(),
             retouch: Retouch::default(),
             preset: None,
+            paper: PAPERS[0].model,
+            paper_name: PAPERS[0].id.to_string(),
+            print: PrintSettings::default(),
+            print_auto: true,
+            print_reference: None,
         }
     }
 }
@@ -433,6 +452,11 @@ struct CurveApp {
     detect_border: bool,
     inversion: InversionMode,
     auto_tone: bool,
+    paper: PaperModel,
+    paper_name: String,
+    print: PrintSettings,
+    print_auto: bool,
+    print_reference: Option<PrintMeasure>,
     analysis_info: String,
     crop_mode: bool,
     crop: Option<egui::Rect>,        // normalized 0..1 over the full image
@@ -510,6 +534,11 @@ impl CurveApp {
             detect_border: true,
             inversion: InversionMode::Linear,
             auto_tone: true,
+            paper: PAPERS[0].model,
+            paper_name: PAPERS[0].id.to_string(),
+            print: PrintSettings::default(),
+            print_auto: true,
+            print_reference: None,
             analysis_info: String::new(),
             crop_mode: false,
             crop: None,
@@ -586,6 +615,10 @@ impl CurveApp {
             auto_tone: self.auto_tone,
             color_separation: self.color_sep,
             film_gamma: self.film_gamma,
+            paper: self.paper,
+            print: self.print,
+            print_auto: self.print_auto,
+            print_reference: self.print_reference,
             ..Default::default()
         }
     }
@@ -1337,6 +1370,11 @@ impl CurveApp {
             look: self.look,
             retouch: self.retouch.clone(),
             preset: self.preset_sel.clone(),
+            paper: self.paper,
+            paper_name: self.paper_name.clone(),
+            print: self.print,
+            print_auto: self.print_auto,
+            print_reference: self.print_reference,
         }
     }
 
@@ -1358,6 +1396,11 @@ impl CurveApp {
         self.look = s.look;
         self.retouch = s.retouch.clone();
         self.preset_sel = s.preset.clone();
+        self.paper = s.paper;
+        self.paper_name = s.paper_name.clone();
+        self.print = s.print;
+        self.print_auto = s.print_auto;
+        self.print_reference = s.print_reference;
         self.dirty = true;
     }
 
@@ -1963,6 +2006,210 @@ impl CurveApp {
         }
     }
 
+    /// "Print" section: paper, enlarger exposure and filtration, paper grade.
+    fn print_section(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Print", true, |ui| {
+            // paper: built-in papers, plus the loaded file if any
+            let mut names: Vec<(usize, String)> = PAPERS
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, p.display.to_string()))
+                .collect();
+            let file = !PAPERS.iter().any(|p| p.id == self.paper_name);
+            if file {
+                names.push((PAPERS.len(), self.paper_name.clone()));
+            }
+            let mut sel = PAPERS
+                .iter()
+                .position(|p| p.id == self.paper_name)
+                .unwrap_or(PAPERS.len());
+            let before = sel;
+            let choices: Vec<(usize, &str)> = names.iter().map(|(i, n)| (*i, n.as_str())).collect();
+            row(ui, "Paper", |ui| {
+                combo(ui, "paper", &mut sel, &choices);
+                if ui
+                    .small_button(t("Load…"))
+                    .on_hover_text(t(
+                        "Paper fitted on a color chart (curve calib --model print --fit --paper-out)",
+                    ))
+                    .clicked()
+                {
+                    self.load_paper_file();
+                }
+            });
+            if sel != before && sel < PAPERS.len() {
+                self.paper = PAPERS[sel].model;
+                self.paper_name = PAPERS[sel].id.to_string();
+            }
+
+            // exposure in stops (stored as log10 exposure)
+            let mut stops = self.print.exposure / std::f32::consts::LOG10_2;
+            if nlp_slider(ui, "Paper exposure", &mut stops, -2.0..=2.0, 0.0, 2, false)
+                .on_hover_text(t(
+                    "Enlarger exposure in stops: more exposure gives a darker print",
+                ))
+                .changed()
+            {
+                self.print.exposure = stops * std::f32::consts::LOG10_2;
+            }
+            nlp_slider(
+                ui,
+                "Paper grade",
+                &mut self.print.grade,
+                0.5..=2.0,
+                1.0,
+                2,
+                false,
+            )
+            .on_hover_text(t("Paper contrast: above 1 is harder, below 1 softer"));
+            // subtractive filtration in density: a filter removes light from its layer
+            let filter = |ui: &mut egui::Ui, label: &str, hint: &str, light: &mut f32| {
+                let mut f = -*light;
+                if nlp_slider(ui, label, &mut f, -0.5..=0.5, 0.0, 2, false)
+                    .on_hover_text(t(hint))
+                    .changed()
+                {
+                    *light = -f;
+                }
+            };
+            filter(
+                ui,
+                "Yellow filter",
+                "Enlarger filtration in density (0.10 = 10 CC): more yellow makes the print bluer",
+                &mut self.print.light[2],
+            );
+            filter(
+                ui,
+                "Magenta filter",
+                "Enlarger filtration in density (0.10 = 10 CC): more magenta makes the print greener",
+                &mut self.print.light[1],
+            );
+            row(ui, "Roll", |ui| {
+                if self.print_reference.is_none() {
+                    if ui
+                        .small_button(t("Print the whole roll alike"))
+                        .on_hover_text(t(
+                            "One filtration for every open frame, set on the roll's median midtones, as a lab prints a roll; each frame keeps its sliders as corrections",
+                        ))
+                        .clicked()
+                    {
+                        self.print_whole_roll();
+                    }
+                } else {
+                    ui.label(
+                        egui::RichText::new(t("shared filtration"))
+                            .small()
+                            .color(MUTED),
+                    );
+                    if ui
+                        .small_button(t("This frame alone"))
+                        .on_hover_text(t("Filter this frame on its own midtones again"))
+                        .clicked()
+                    {
+                        self.print_reference = None;
+                    }
+                }
+            });
+            ui.collapsing(t("Advanced"), |ui| {
+                filter(
+                    ui,
+                    "Cyan filter",
+                    "Usually left at 0 in a lab; more cyan makes the print redder",
+                    &mut self.print.light[0],
+                );
+                row(ui, "Auto filtration", |ui| {
+                    ui.checkbox(&mut self.print_auto, t("neutral midtones"))
+                        .on_hover_text(t(
+                            "Sets exposure and filtration so the midtones print as a neutral 18 % gray; the sliders then correct it",
+                        ));
+                });
+            });
+        });
+    }
+
+    /// Roll printing: measures every open color negative (same reduced image
+    /// as its preview), takes the median as the roll reference, and gives
+    /// every frame the current paper, print settings and that reference.
+    fn print_whole_roll(&mut self) {
+        self.save_current();
+        let current = self.settings();
+        let mut measures = Vec::new();
+        let mut frames = Vec::new();
+        for (i, d) in self.docs.iter().enumerate() {
+            let s = &d.settings;
+            if d.origin.is_some() || s.color_model != ColorModel::Negative {
+                continue;
+            }
+            let opts = ConvertOptions {
+                gamma_in: s.gamma_in,
+                color_model: s.color_model,
+                detect_border: s.detect_border,
+                white_q: s.white_q,
+                black_q: s.black_q,
+                inversion: InversionMode::Print,
+                ..Default::default()
+            };
+            let src = cropped_thumbnail(&d.full, d.crop, SOURCE_EDGE);
+            if let Some(m) = film_analysis(&src, &opts).and_then(|a| a.print) {
+                measures.push(m);
+                frames.push(i);
+            }
+        }
+        let Some(reference) = curve_core::roll_reference(&measures) else {
+            self.status = t("No color negative to print.").to_string();
+            return;
+        };
+        for &i in &frames {
+            let s = &mut self.docs[i].settings;
+            s.inversion = InversionMode::Print;
+            s.paper = current.paper;
+            s.paper_name = current.paper_name.clone();
+            s.print = current.print;
+            s.print_auto = true;
+            s.print_reference = Some(reference);
+        }
+        if let Some(d) = self.docs.get(self.current) {
+            let s = d.settings.clone();
+            self.apply_settings(&s);
+        }
+        self.status = tf(
+            "Shared filtration on {0} frame(s) of the roll.",
+            &[frames.len().to_string()],
+        );
+    }
+
+    /// Loads a paper fitted with `curve calib --model print --fit`.
+    fn load_paper_file(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        let read = std::fs::metadata(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|m| {
+                if m.len() > curve_core::print::MAX_PAPER_BYTES as u64 {
+                    Err(t("file too large").to_string())
+                } else {
+                    std::fs::read_to_string(&path).map_err(|e| e.to_string())
+                }
+            })
+            .and_then(|text| PaperModel::from_json(&text));
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match read {
+            Ok(paper) => {
+                self.paper = paper;
+                self.paper_name = name.clone();
+                self.status = tf("Paper loaded: {0}", &[name]);
+            }
+            Err(e) => self.status = tf("Cannot load the paper {0}: {1}", &[name, e]),
+        }
+    }
+
     fn conversion_sections(&mut self, ui: &mut egui::Ui) {
         section(ui, "Film", true, |ui| {
             row(ui, "Film type", |ui| {
@@ -2024,10 +2271,16 @@ impl CurveApp {
                     &[
                         (InversionMode::Linear, "Tone curve"),
                         (InversionMode::Density, "Density"),
+                        (InversionMode::Print, "Print"),
                     ],
                 );
             });
         });
+
+        let print = self.params().renders_print();
+        if print {
+            self.print_section(ui);
+        }
 
         section(ui, "Color", true, |ui| {
             nlp_slider(
@@ -2064,20 +2317,22 @@ impl CurveApp {
             .on_hover_text(t(
                 "Shifts the image toward green (negative) or magenta (positive)",
             ));
-            row(ui, "White balance", |ui| {
-                combo(
-                    ui,
-                    "wb",
-                    &mut self.wb_mode,
-                    &[
-                        (WBMode::None, "Off"),
-                        (WBMode::Dynamic, "On whites"),
-                        (WBMode::Midtone, "On midtones"),
-                        (WBMode::Shadow, "On shadows"),
-                        (WBMode::Highlight, "On highlights"),
-                    ],
-                );
-            });
+            if !print {
+                row(ui, "White balance", |ui| {
+                    combo(
+                        ui,
+                        "wb",
+                        &mut self.wb_mode,
+                        &[
+                            (WBMode::None, "Off"),
+                            (WBMode::Dynamic, "On whites"),
+                            (WBMode::Midtone, "On midtones"),
+                            (WBMode::Shadow, "On shadows"),
+                            (WBMode::Highlight, "On highlights"),
+                        ],
+                    );
+                });
+            }
         });
 
         section(ui, "Color channels", false, |ui| {
@@ -2118,31 +2373,33 @@ impl CurveApp {
         });
 
         section(ui, "Light and contrast", true, |ui| {
-            // contrast slider: higher = more contrast (the film gamma varies the other way)
-            let mut contrast = 0.6 / self.film_gamma.max(0.05);
-            if nlp_slider(ui, "Contrast", &mut contrast, 0.5..=2.0, 1.0, 2, false)
-                .on_hover_text(t("Overall contrast of the converted image"))
-                .changed()
-            {
-                self.film_gamma = 0.6 / contrast.max(0.05);
+            if !print {
+                // contrast slider: higher = more contrast (the film gamma varies the other way)
+                let mut contrast = 0.6 / self.film_gamma.max(0.05);
+                if nlp_slider(ui, "Contrast", &mut contrast, 0.5..=2.0, 1.0, 2, false)
+                    .on_hover_text(t("Overall contrast of the converted image"))
+                    .changed()
+                {
+                    self.film_gamma = 0.6 / contrast.max(0.05);
+                }
+                row(ui, "Print style", |ui| {
+                    combo(
+                        ui,
+                        "tone",
+                        &mut self.tone,
+                        &[
+                            (TonePreset::Print, "Paper print"),
+                            (TonePreset::Soft, "Soft"),
+                            (TonePreset::Cinematic, "Cinema"),
+                            (TonePreset::Deep, "Deep"),
+                            (TonePreset::Linear, "Neutral"),
+                        ],
+                    );
+                });
+                row(ui, "Auto brightness", |ui| {
+                    ui.checkbox(&mut self.auto_tone, t("balance the image"));
+                });
             }
-            row(ui, "Print style", |ui| {
-                combo(
-                    ui,
-                    "tone",
-                    &mut self.tone,
-                    &[
-                        (TonePreset::Print, "Paper print"),
-                        (TonePreset::Soft, "Soft"),
-                        (TonePreset::Cinematic, "Cinema"),
-                        (TonePreset::Deep, "Deep"),
-                        (TonePreset::Linear, "Neutral"),
-                    ],
-                );
-            });
-            row(ui, "Auto brightness", |ui| {
-                ui.checkbox(&mut self.auto_tone, t("balance the image"));
-            });
             nlp_slider(
                 ui,
                 "Black point",
@@ -2165,8 +2422,10 @@ impl CurveApp {
                 true,
             )
             .on_hover_text(t("Share of the brightest pixels allowed to clip to white"));
-            ui.add_space(4.0);
-            curve_plot(ui, &compose_luts(self.film(), self.tone));
+            if !print {
+                ui.add_space(4.0);
+                curve_plot(ui, &compose_luts(self.film(), self.tone));
+            }
         });
 
         section(ui, "Scan", true, |ui| {
@@ -4251,16 +4510,20 @@ fn export_sync(
     // measured on the same reduced image as the preview: what you export is what you saw
     let analysis = film_analysis(&curve_io::thumbnail_rgb16(&src, SOURCE_EDGE), &opts);
     let mut img = Image3::from_rgb16(src.w, src.h, &src.data);
-    Pipeline::new()
+    let mut pipeline = Pipeline::new()
         .push(Box::new(Linearize {
             gamma_in: opts.gamma_in,
         }))
         .push(Box::new(ConvertNegative { opts, analysis }))
-        .push(Box::new(HueLookStage { look }))
-        .push(Box::new(ToneCurveApply {
-            luts: compose_luts(film, tone),
-        }))
-        .push(Box::new(AutoTone))
+        .push(Box::new(HueLookStage { look }));
+    if !opts.renders_print() {
+        pipeline = pipeline
+            .push(Box::new(ToneCurveApply {
+                luts: compose_luts(film, tone),
+            }))
+            .push(Box::new(AutoTone));
+    }
+    pipeline
         .push(Box::new(EncodeOutput))
         .push(Box::new(RetouchApply {
             settings: retouch.clone(),
@@ -4319,6 +4582,170 @@ fn main() -> Result<(), eframe::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gray wedge negative (film border on the first column, unbalanced layers).
+    fn gray_wedge_scan() -> Rgb16 {
+        let (w, h) = (200u32, 40u32);
+        let d_min = [0.25f32, 0.65, 0.90];
+        let gamma = [0.68f32, 0.60, 0.52];
+        let mut data = Vec::with_capacity((w * h * 3) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                let log_h = if x < 8 {
+                    0.0
+                } else {
+                    2.1 * (x - 8) as f32 / (w - 9) as f32
+                };
+                for c in 0..3 {
+                    let v = 10f32.powf(-(d_min[c] + gamma[c] * log_h));
+                    data.push((v * 65535.0).round() as u16);
+                }
+            }
+        }
+        Rgb16 { w, h, data }
+    }
+
+    /// One frame of a roll: film base, a scene ramp from `lo` to `hi`
+    /// (log10 exposure), then a patch of a fixed exposure shared by the roll.
+    fn roll_frame(lo: f32, hi: f32) -> Rgb16 {
+        let (w, h) = (160u32, 30u32);
+        let d_min = [0.25f32, 0.65, 0.90];
+        let gamma = [0.68f32, 0.60, 0.52];
+        let mut data = Vec::with_capacity((w * h * 3) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                let log_h = match x {
+                    0..=11 => 0.0,
+                    12..=139 => lo + (hi - lo) * (x - 12) as f32 / 127.0,
+                    _ => 1.2,
+                };
+                for c in 0..3 {
+                    let v = 10f32.powf(-(d_min[c] + gamma[c] * log_h));
+                    data.push((v * 65535.0).round() as u16);
+                }
+            }
+        }
+        Rgb16 { w, h, data }
+    }
+
+    /// "Print the whole roll alike": every frame gets the same reference,
+    /// and a density shared by two very different frames prints the same.
+    #[test]
+    fn roll_print_shares_the_filtration() {
+        let ctx = egui::Context::default();
+        let mut app = CurveApp::new();
+        for (lo, hi) in [(0.2, 1.3), (1.0, 2.1)] {
+            let full = Arc::new(roll_frame(lo, hi));
+            let thumb = ctx.load_texture(
+                "t",
+                egui::ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 255]),
+                egui::TextureOptions::LINEAR,
+            );
+            let mut settings = Settings::default();
+            settings.detect_border = false;
+            app.docs.push(Doc {
+                path: PathBuf::from(format!("frame{lo}.tif")),
+                full,
+                crop: None,
+                suggestion: None,
+                origin: None,
+                spots: Vec::new(),
+                settings,
+                thumb,
+            });
+        }
+        app.current = 0;
+        let s0 = app.docs[0].settings.clone();
+        app.apply_settings(&s0);
+        app.print.grade = 1.2; // a print setting of the current frame goes to the roll
+        app.print_whole_roll();
+
+        let (a, b) = (&app.docs[0].settings, &app.docs[1].settings);
+        assert!(a.print_reference.is_some());
+        assert_eq!(a.print_reference, b.print_reference);
+        assert_eq!(b.inversion, InversionMode::Print);
+        assert_eq!(b.print.grade, 1.2);
+        assert_eq!(
+            app.print_reference, a.print_reference,
+            "current view updated"
+        );
+
+        // the shared patch prints alike on both frames
+        let mut patch = |i: usize| {
+            app.load_doc_into_view(i);
+            let job = RenderJob {
+                positive: false,
+                opts: app.params(),
+                film: None,
+                tone: TonePreset::Print,
+                look: HueLook::default(),
+                retouch: Retouch::default(),
+                spots: Vec::new(),
+                crop: None,
+                analysis: Arc::new(std::sync::Mutex::new(None)),
+            };
+            let r = render_preview(&app.docs[i].full, &job, 400);
+            let k = 4 * (15 * r.w + r.w - 4);
+            [r.pos[k] as i32, r.pos[k + 1] as i32, r.pos[k + 2] as i32]
+        };
+        let (pa, pb) = (patch(0), patch(1));
+        for c in 0..3 {
+            assert!((pa[c] - pb[c]).abs() <= 2, "{pa:?} vs {pb:?}");
+        }
+    }
+
+    /// The preview in Print mode skips the tone curve and auto-tone and
+    /// prints a gray wedge as an increasing, neutral ramp.
+    #[test]
+    fn print_preview_is_neutral_and_increasing() {
+        let src = gray_wedge_scan();
+        let mut settings = Settings::default();
+        settings.inversion = InversionMode::Print;
+        let mut app = CurveApp::new();
+        app.apply_settings(&settings);
+        let opts = ConvertOptions {
+            detect_border: false,
+            ..app.params()
+        };
+        assert!(opts.renders_print());
+        let job = RenderJob {
+            positive: false,
+            opts,
+            film: None,
+            tone: TonePreset::Print,
+            look: HueLook::default(),
+            retouch: Retouch::default(),
+            spots: Vec::new(),
+            crop: None,
+            analysis: Arc::new(std::sync::Mutex::new(None)),
+        };
+        let r = render_preview(&src, &job, 400);
+        let px = |x: usize| {
+            let i = 4 * (20 * r.w + x);
+            [r.pos[i] as i32, r.pos[i + 1] as i32, r.pos[i + 2] as i32]
+        };
+        let mut prev = -1;
+        for x in 12..r.w {
+            let [cr, cg, cb] = px(x);
+            assert!(cg >= prev, "not increasing at x={x}");
+            prev = cg;
+            if (20..=235).contains(&cg) {
+                assert!(
+                    (cr - cg).abs() <= 8 && (cb - cg).abs() <= 8,
+                    "cast at x={x}: {cr} {cg} {cb}"
+                );
+            }
+        }
+        assert!(
+            px(12)[1] < 60 && px(r.w - 1)[1] > 180,
+            "range {:?} .. {:?}",
+            px(12),
+            px(r.w - 1)
+        );
+        // the print measures travel with the cached analysis (preview = export)
+        let cached = job.analysis.lock().unwrap();
+        assert!(cached.as_ref().unwrap().1.as_ref().unwrap().print.is_some());
+    }
 
     fn close(a: egui::Rect, b: egui::Rect) -> bool {
         (a.min - b.min).length() < 1e-5 && (a.max - b.max).length() < 1e-5

@@ -18,6 +18,7 @@
 
 use crate::image::Image3;
 use crate::pipeline::{monotone_lut, FilmProfile, LUT_LEN};
+use crate::print::{lights_for_density, mat_vec, print_pixel, PaperModel, PrintSettings};
 
 // ---------------------------------------------------------------------------
 // Colorimetry: sRGB -> XYZ -> Lab (D65), CIEDE2000
@@ -682,6 +683,185 @@ pub fn fit_profile(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Print model fitting: Nelder-Mead over the parameters of a PaperModel
+// ---------------------------------------------------------------------------
+
+/// Index of "Neutral 5" (D row), the patch the chart filtration is set on.
+pub const NEUTRAL_5: usize = 21;
+
+/// Nominal chart in linear sRGB (D65), the space Curve writes in (before
+/// its gamma 2.2 encoding).
+pub fn cc24_linear() -> [[f32; 3]; 24] {
+    CC24.map(|p| p.srgb.map(|v| Trc::Srgb.decode(v as f32 / 255.0)))
+}
+
+fn lab_of_linear(v: [f32; 3]) -> Lab {
+    let (x, y, z) = rgb_to_xyz(v[0], v[1], v[2]);
+    xyz_to_lab(x, y, z)
+}
+
+/// Prints the 24 patches. `dn24`: negative densities relative to the film
+/// base, before unmixing (`settings.neg_unmix` is applied here, as in the
+/// pipeline). The filtration is the one a printer would set on the chart:
+/// Neutral 5 prints at its nominal density (exposure and lights of
+/// `settings` are replaced). Returns linear outputs, exposure and lights;
+/// `None` when the paper cannot reach that density.
+pub fn print_chart(
+    paper: &PaperModel,
+    settings: &PrintSettings,
+    dn24: &[[f32; 3]; 24],
+) -> Option<([[f32; 3]; 24], f32, [f32; 3])> {
+    let neutral = cc24_linear()[NEUTRAL_5];
+    let target = [
+        -neutral[0].max(1e-4).log10(),
+        -neutral[1].max(1e-4).log10(),
+        -neutral[2].max(1e-4).log10(),
+    ];
+    let (exposure, light) = lights_for_density(paper, settings, dn24[NEUTRAL_5], target, true)?;
+    let s = PrintSettings {
+        exposure,
+        light,
+        ..*settings
+    };
+    let mut out = [[0f32; 3]; 24];
+    for (o, dn) in out.iter_mut().zip(dn24) {
+        *o = print_pixel(paper, &s, mat_vec(&s.neg_unmix, *dn));
+    }
+    Some((out, exposure, light))
+}
+
+pub struct PrintFit {
+    pub paper: PaperModel,
+    /// Chart filtration found for the fitted paper (Neutral 5 on target).
+    pub exposure: f32,
+    pub light: [f32; 3],
+    /// Fitted render of the 24 patches, encoded gamma 2.2 (for `evaluate`).
+    pub encoded: [[f32; 3]; 24],
+    pub mean_before: f32,
+    pub mean_after: f32,
+    pub max_after: f32,
+    pub neutrals_after: f32,
+    pub iterations: usize,
+}
+
+/// Fitted parameters: per layer gamma, d_max, toe, shoulder (12), then the
+/// 6 off-diagonal dye terms. `mid` stays at the start value: it is
+/// redundant with the filtration, which is solved for each trial.
+const PRINT_SCALE: [f32; 4] = [0.4, 0.25, 0.04, 0.04];
+const PRINT_BOUNDS: [(f32, f32); 4] = [(0.5, 6.0), (1.0, 3.2), (0.005, 0.5), (0.005, 0.5)];
+const DYE_SCALE: f32 = 0.05;
+const DYE_BOUNDS: (f32, f32) = (0.0, 0.5);
+const OFF_DIAG: [(usize, usize); 6] = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
+
+/// Builds a paper from normalized parameters (offsets in units of the scale
+/// from `start`); returns it with the out-of-bounds penalty.
+fn paper_from_params(start: &PaperModel, x: &[f32]) -> (PaperModel, f32) {
+    let mut p = *start;
+    let mut penalty = 0f32;
+    let mut bounded = |v: f32, (lo, hi): (f32, f32), scale: f32| {
+        let excess = if v < lo {
+            lo - v
+        } else if v > hi {
+            v - hi
+        } else {
+            0.0
+        };
+        penalty += 50.0 * (excess / scale).powi(2);
+        v.clamp(lo, hi)
+    };
+    for (c, l) in p.layers.iter_mut().enumerate() {
+        let base = [l.gamma, l.d_max, l.toe, l.shoulder];
+        let mut v = [0f32; 4];
+        for k in 0..4 {
+            v[k] = bounded(
+                base[k] + PRINT_SCALE[k] * x[4 * c + k],
+                PRINT_BOUNDS[k],
+                PRINT_SCALE[k],
+            );
+        }
+        (l.gamma, l.d_max, l.toe, l.shoulder) = (v[0], v[1], v[2], v[3]);
+    }
+    for (k, &(i, j)) in OFF_DIAG.iter().enumerate() {
+        let v = start.dyes[i][j] + DYE_SCALE * x[12 + k];
+        p.dyes[i][j] = bounded(v, DYE_BOUNDS, DYE_SCALE);
+    }
+    (p, penalty)
+}
+
+fn print_objective(
+    paper: &PaperModel,
+    settings: &PrintSettings,
+    dn24: &[[f32; 3]; 24],
+    refs: &[Lab; 24],
+) -> f32 {
+    match print_chart(paper, settings, dn24) {
+        Some((out, _, _)) => {
+            out.iter()
+                .zip(refs)
+                .map(|(o, r)| delta_e_2000(lab_of_linear(*o), *r))
+                .sum::<f32>()
+                / 24.0
+        }
+        None => 1e3,
+    }
+}
+
+/// Fits a paper to bring the 24 patches of a chart negative onto the
+/// nominal chart. `dn24`: patch densities relative to the film base, before
+/// unmixing; `settings.neg_unmix` (layer balance, separation) and `grade`
+/// are those of the pipeline and stay fixed. `start` seeds the optimizer.
+/// Nelder-Mead in `rounds` restarts of `max_iter` iterations each.
+pub fn fit_print(
+    dn24: &[[f32; 3]; 24],
+    settings: &PrintSettings,
+    start: &PaperModel,
+    max_iter: usize,
+) -> PrintFit {
+    let refs = cc24_lab();
+    let f = |x: &[f32]| {
+        let (paper, penalty) = paper_from_params(start, x);
+        print_objective(&paper, settings, dn24, &refs) + penalty
+    };
+    let mut x = vec![0f32; 18];
+    let before = f(&x);
+    let mut iterations = 0;
+    let mut best = before;
+    for _ in 0..3 {
+        let (nx, v, it) = nelder_mead(f, &x, 0.5, max_iter);
+        iterations += it;
+        let improved = v < best - 1e-4;
+        if v < best {
+            (x, best) = (nx, v);
+        }
+        if !improved {
+            break;
+        }
+    }
+    let (paper, _) = paper_from_params(start, &x);
+    let (out, exposure, light) = print_chart(&paper, settings, dn24)
+        .expect("fitted paper reaches the chart neutral (objective was finite)");
+    let mut encoded = [[0f32; 3]; 24];
+    let mut after = [0f32; 24];
+    for i in 0..24 {
+        for c in 0..3 {
+            encoded[i][c] = out[i][c].clamp(0.0, 1.0).powf(1.0 / 2.2);
+        }
+        after[i] = delta_e_2000(lab_of_linear(out[i]), refs[i]);
+    }
+    PrintFit {
+        paper,
+        exposure,
+        light,
+        encoded,
+        mean_before: before,
+        mean_after: after.iter().sum::<f32>() / 24.0,
+        max_after: after.iter().cloned().fold(0f32, f32::max),
+        neutrals_after: after[18..].iter().sum::<f32>() / 6.0,
+        iterations,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,6 +979,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The print fit must recover a paper it did not start from: a distorted
+    /// "true" paper defines the chart negative (densities that print the
+    /// nominal chart through it, under some filtration), then the fit starts
+    /// from the default paper.
+    #[test]
+    fn fit_print_recovers_distorted_paper() {
+        use crate::print::{inverse_layer_response, invert3, DEFAULT_PAPER};
+        let mut truth = DEFAULT_PAPER;
+        for (l, (g, d, t, sh)) in truth.layers.iter_mut().zip([
+            (2.9, 2.30, 0.05, 0.15),
+            (2.0, 1.90, 0.12, 0.08),
+            (2.4, 1.85, 0.07, 0.20),
+        ]) {
+            (l.gamma, l.d_max, l.toe, l.shoulder) = (g, d, t, sh);
+        }
+        truth.dyes = [[1.0, 0.16, 0.04], [0.09, 1.0, 0.13], [0.08, 0.21, 1.0]];
+        let settings = PrintSettings::default();
+        let (exposure, light) = (0.3f32, [0.0f32, 0.05, -0.08]);
+        let inv = invert3(&truth.dyes).unwrap();
+        let mut dn24 = [[0f32; 3]; 24];
+        for (dn, lin) in dn24.iter_mut().zip(cc24_linear()) {
+            let dp = [-lin[0].log10(), -lin[1].log10(), -lin[2].log10()];
+            let a = mat_vec(&inv, dp);
+            for c in 0..3 {
+                let log_e = inverse_layer_response(&truth.layers[c], 1.0, a[c]);
+                dn[c] = exposure + light[c] - log_e;
+            }
+        }
+        // what the truth itself achieves (patches outside its gamut are clamped)
+        let refs = cc24_lab();
+        let truth_err = print_objective(&truth, &settings, &dn24, &refs);
+
+        let res = fit_print(&dn24, &settings, &DEFAULT_PAPER, 800);
+        eprintln!(
+            "truth {truth_err:.2}, before {:.2}, after {:.2} (max {:.2}, neutrals {:.2}), {} iterations",
+            res.mean_before, res.mean_after, res.max_after, res.neutrals_after, res.iterations
+        );
+        assert!(
+            res.mean_before > 3.0,
+            "distortion too small to test: {}",
+            res.mean_before
+        );
+        assert!(
+            res.mean_after < 1.5,
+            "mean dE00 after fit: {}",
+            res.mean_after
+        );
+        assert!(res.mean_after < truth_err + 0.5);
+        // fitted paper stays physical: off-diagonals in bounds, unit diagonal
+        for i in 0..3 {
+            for j in 0..3 {
+                let v = res.paper.dyes[i][j];
+                assert!(if i == j {
+                    v == 1.0
+                } else {
+                    (0.0..=0.5).contains(&v)
+                });
+            }
+        }
+        // the render matches what evaluate() measures on the encoded patches
+        let rep = evaluate(&res.encoded, Trc::Gamma22);
+        assert!(
+            (rep.mean - res.mean_after).abs() < 0.05,
+            "{} vs {}",
+            rep.mean,
+            res.mean_after
+        );
     }
 
     /// The fitter must undo a knowable distortion: take the nominal chart as

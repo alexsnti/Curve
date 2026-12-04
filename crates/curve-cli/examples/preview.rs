@@ -1,5 +1,6 @@
 //! Quick preview: loads a scan, 1000 px thumbnail, writes negative + positive (JPEG) side by side.
 //! Usage: preview <scan> <output.jpg> [color_separation] [film_gamma] [x0,y0,x1,y1] [rot]
+//! Env: CURVE_RENDER=linear|density|print (default linear), CURVE_PRESAT, CURVE_PRESET.
 use curve_core::*;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -37,8 +38,13 @@ fn main() {
             _ => WBMode::None,
         };
     }
+    opts.inversion = match std::env::var("CURVE_RENDER").as_deref() {
+        Ok("density") => InversionMode::Density,
+        Ok("print") => InversionMode::Print,
+        _ => InversionMode::Linear,
+    };
     let mut img = Image3::from_rgb16(th.w, th.h, &th.data);
-    Pipeline::new()
+    let mut pipeline = Pipeline::new()
         .push(Box::new(Linearize { gamma_in: 1.0 }))
         .push(Box::new(PreSaturation {
             amount: std::env::var("CURVE_PRESAT")
@@ -49,11 +55,15 @@ fn main() {
         .push(Box::new(ConvertNegative {
             opts,
             analysis: None,
-        }))
-        .push(Box::new(ToneCurveApply {
-            luts: compose_luts(film_profile("generic"), TonePreset::Print),
-        }))
-        .push(Box::new(AutoTone))
+        }));
+    if !opts.renders_print() {
+        pipeline = pipeline
+            .push(Box::new(ToneCurveApply {
+                luts: compose_luts(film_profile("generic"), TonePreset::Print),
+            }))
+            .push(Box::new(AutoTone));
+    }
+    pipeline
         .push(Box::new(EncodeOutput))
         .push(Box::new(RetouchApply {
             settings: std::env::var("CURVE_PRESET")

@@ -1,6 +1,7 @@
 //! Scan analysis: film densities, film border, white balance.
 
 use crate::image::Image3;
+use crate::print::{measure_print, PaperModel, PrintMeasure, PrintSettings, DEFAULT_PAPER};
 use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,35 @@ pub struct ConvertOptions {
     /// Compensates the C41 dye crosstalk (each dye also absorbs
     /// in the other channels), which dulls colors after inversion.
     pub color_separation: f32,
+    /// Print mode: paper model.
+    pub paper: PaperModel,
+    /// Print mode: printer settings. With `print_auto`, `exposure` and
+    /// `light` are offsets on top of the automatic filtration.
+    pub print: PrintSettings,
+    /// Print mode: automatic filtration (neutral midtones at the
+    /// 18 % gray print density). Replaces the statistical white balance.
+    pub print_auto: bool,
+    /// Print mode: the automatic filtration keeps the red light (cyan
+    /// filter) at 0, as in a lab; the exposure absorbs it.
+    pub print_lock_cyan: bool,
+    /// Print mode: scales each layer's density to the green layer's range
+    /// (scanner sensitivities differ from the paper's, so the layer
+    /// contrasts seen by the scanner are not balanced for printing).
+    pub print_balance: bool,
+    /// Print mode: measures shared by a whole roll (see
+    /// `print::roll_reference`). When set, they replace the frame's own
+    /// layer balance and reference density: every frame of the roll then
+    /// gets the same filtration, as in a lab, and `print` corrects frame by
+    /// frame. None = each frame is filtered on its own midtones.
+    pub print_reference: Option<PrintMeasure>,
+}
+
+impl ConvertOptions {
+    /// True when the conversion renders a print: the paper carries the
+    /// tone, so tone curves and AutoTone must not be applied after it.
+    pub fn renders_print(&self) -> bool {
+        self.color_model == ColorModel::Negative && self.inversion == InversionMode::Print
+    }
 }
 
 impl Default for ConvertOptions {
@@ -83,6 +113,12 @@ impl Default for ConvertOptions {
             auto_tone: true,
             film_gamma: 0.6,
             color_separation: 1.1,
+            paper: DEFAULT_PAPER,
+            print: PrintSettings::default(),
+            print_auto: true,
+            print_lock_cyan: true,
+            print_balance: true,
+            print_reference: None,
         }
     }
 }
@@ -97,14 +133,19 @@ pub struct FilmAnalysis {
     pub base_val: [f32; 3],
     /// Linear value of the film black (value-domain inversion).
     pub black_val: [f32; 3],
+    /// Print rendering measures, filled when the options render a print.
+    pub print: Option<PrintMeasure>,
 }
 
-/// Inversion domain: density (log, physical film model) or linear
-/// on the values (Lightroom-curves-like approach, more permissive).
+/// Inversion domain: density (log, physical film model), linear
+/// on the values (Lightroom-curves-like approach, more permissive), or a
+/// simulated color print (the negative filters the light of a paper model,
+/// see `print`; color negatives only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InversionMode {
     Density,
     Linear,
+    Print,
 }
 
 /// Report of the last analysis (for GUI/CLI diagnostic display).
@@ -432,11 +473,13 @@ pub fn analyze(img: &Image3, opts: &ConvertOptions) -> FilmAnalysis {
             d_max[c] = d_min[c] + 0.05;
         }
     }
+    let print = opts.renders_print().then(|| measure_print(img, d_min));
     FilmAnalysis {
         d_min,
         d_max,
         base_val,
         black_val,
+        print,
     }
 }
 

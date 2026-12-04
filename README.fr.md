@@ -14,6 +14,16 @@ Le recadrage vient d'abord, et il compte plus qu'on ne croit : les bords de la p
 
 Vous réglez ensuite la conversion : type de film, rendu du film, style de tirage, balance des blancs. Curve inverse le scan à partir de la densité du film plutôt que par une simple inversion, ce qui explique que les couleurs tiennent.
 
+Pour les négatifs couleur, il existe aussi un mode **Tirage**, qui simule un tirage couleur en chambre noire. Le négatif filtre la lumière d'un papier qui a son propre contraste et ses propres colorants. Vous le réglez comme sous l'agrandisseur : exposition du papier, grade de contraste, filtres jaune et magenta. Le filtrage est automatique par défaut. **Tirer toute la pellicule pareil** donne un même filtrage à toutes les images ouvertes : un coucher de soleil garde ses couleurs chaudes au lieu d'être neutralisé.
+
+Pour adapter le papier à votre film, photographiez une mire ColorChecker dessus et ajustez un papier avec l'outil en ligne de commande. Chargez ensuite le fichier du papier dans la section Tirage.
+
+La commande `curve` est installée à côté de l'application : dans `C:\Program Files\Curve` sous Windows, dans `Curve.app/Contents/MacOS` sous macOS :
+
+```powershell
+curve calib mire.tif --corners "x,y;x,y;x,y;x,y" --negative-scan --model print --fit --paper-out papier.json
+```
+
 Quand le positif vous convient, vous passez à la retouche. Exposition, couleur, courbe des tons, détail, grain, vignettage, étalonnage et TSL y sont, et les presets Lightroom (`.xmp`, `.lrtemplate`) s'importent tels quels. Un pinceau correcteur retire les poussières : un clic par point, avec zoom. L'export se fait en TIFF 16 bits (sRGB) ou en JPEG.
 
 L'interface existe en anglais, en français et en espagnol ; le menu de langue est en haut à droite.
