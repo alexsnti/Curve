@@ -8,10 +8,9 @@ fn box_mean(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let mut sat = vec![0f64; (w + 1) * (h + 1)];
     for y in 0..h {
         for x in 0..w {
-            sat[(y + 1) * (w + 1) + x + 1] = src[y * w + x] as f64
-                + sat[y * (w + 1) + x + 1]
-                + sat[(y + 1) * (w + 1) + x]
-                - sat[y * (w + 1) + x];
+            sat[(y + 1) * (w + 1) + x + 1] =
+                src[y * w + x] as f64 + sat[y * (w + 1) + x + 1] + sat[(y + 1) * (w + 1) + x]
+                    - sat[y * (w + 1) + x];
         }
     }
     let mut out = vec![0f32; w * h];
@@ -19,7 +18,8 @@ fn box_mean(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
         let (y0, y1) = (y.saturating_sub(r), (y + r + 1).min(h));
         for x in 0..w {
             let (x0, x1) = (x.saturating_sub(r), (x + r + 1).min(w));
-            let s = sat[y1 * (w + 1) + x1] - sat[y0 * (w + 1) + x1] - sat[y1 * (w + 1) + x0] + sat[y0 * (w + 1) + x0];
+            let s = sat[y1 * (w + 1) + x1] - sat[y0 * (w + 1) + x1] - sat[y1 * (w + 1) + x0]
+                + sat[y0 * (w + 1) + x0];
             out[y * w + x] = (s / ((y1 - y0) * (x1 - x0)) as f64) as f32;
         }
     }
@@ -33,7 +33,10 @@ fn main() {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&a[1])
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().map_or(false, |e| e.eq_ignore_ascii_case("raf")))
+        .filter(|p| {
+            p.extension()
+                .map_or(false, |e| e.eq_ignore_ascii_case("raf"))
+        })
         .collect();
     files.sort();
 
@@ -46,7 +49,12 @@ fn main() {
     for (k, f) in files.iter().enumerate() {
         let full = load_rgb16(f).unwrap();
         // same frame as the app: detection, otherwise the whole image
-        let crop = detect_frame(&full).map(|c| CropNorm { x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1 });
+        let crop = detect_frame(&full).map(|c| CropNorm {
+            x0: c.x0,
+            y0: c.y0,
+            x1: c.x1,
+            y1: c.y1,
+        });
         let src = match crop {
             Some(c) => curve_io::crop_rgb16(&full, c),
             None => full.clone(),
@@ -56,8 +64,13 @@ fn main() {
         let mut img = Image3::from_rgb16(th.w, th.h, &th.data);
         Pipeline::new()
             .push(Box::new(Linearize { gamma_in: 1.0 }))
-            .push(Box::new(ConvertNegative { opts: ConvertOptions::default(), analysis: None }))
-            .push(Box::new(ToneCurveApply { luts: compose_luts(film_profile("generic"), TonePreset::Print) }))
+            .push(Box::new(ConvertNegative {
+                opts: ConvertOptions::default(),
+                analysis: None,
+            }))
+            .push(Box::new(ToneCurveApply {
+                luts: compose_luts(film_profile("generic"), TonePreset::Print),
+            }))
             .push(Box::new(AutoTone))
             .push(Box::new(EncodeOutput))
             .execute(&mut img);
@@ -111,11 +124,20 @@ fn main() {
             }
             let (bw, bh) = (maxx - minx + 1, maxy - miny + 1);
             // dust: small, compact, not a band
-            if area <= area_max && bw <= 12 && bh <= 12 && (bw as f32) / (bh as f32) < 2.5 && (bh as f32) / (bw as f32) < 2.5 {
+            if area <= area_max
+                && bw <= 12
+                && bh <= 12
+                && (bw as f32) / (bh as f32) < 2.5
+                && (bh as f32) / (bw as f32) < 2.5
+            {
                 marks.push((sx / area, sy / area, bw.max(bh) / 2 + 3));
             }
         }
-        println!("{:<22} {} spot(s) detected", f.file_name().unwrap().to_string_lossy(), marks.len());
+        println!(
+            "{:<22} {} spot(s) detected",
+            f.file_name().unwrap().to_string_lossy(),
+            marks.len()
+        );
 
         // sheet: positive (gamma 2.2 already applied) + red circles
         let (ox0, oy0) = ((k % cols) * cell, (k / cols) * cell);
@@ -144,11 +166,27 @@ fn main() {
                 for c in 0..3 {
                     let v = img.data[c * n + sy * w + sx];
                     let v = (v.clamp(0.0, 1.0) * 65535.0) as u16;
-                    let v = if mark_map[y0 * tw + x0] { if c == 0 { 65535 } else { 0 } } else { v };
+                    let v = if mark_map[y0 * tw + x0] {
+                        if c == 0 {
+                            65535
+                        } else {
+                            0
+                        }
+                    } else {
+                        v
+                    };
                     sheet[3 * ((oy0 + 4 + y0) * sw + ox0 + 4 + x0) + c] = v;
                 }
             }
         }
     }
-    curve_io::save_rgb16(std::path::Path::new(&a[2]), &Rgb16 { w: sw as u32, h: sh as u32, data: sheet }).unwrap();
+    curve_io::save_rgb16(
+        std::path::Path::new(&a[2]),
+        &Rgb16 {
+            w: sw as u32,
+            h: sh as u32,
+            data: sheet,
+        },
+    )
+    .unwrap();
 }

@@ -314,7 +314,9 @@ pub fn dark_quantile_excluding_spike(vals: impl ParallelIterator<Item = f32>, bl
         .map(|chunk| {
             let mut h = [0u32; BINS];
             for &v in chunk {
-                h[((density(v) / DMAX_SCALE) * (BINS - 1) as f32).round().clamp(0.0, 255.0) as usize] += 1;
+                h[((density(v) / DMAX_SCALE) * (BINS - 1) as f32)
+                    .round()
+                    .clamp(0.0, 255.0) as usize] += 1;
             }
             h
         })
@@ -360,7 +362,11 @@ pub fn dark_quantile_excluding_spike(vals: impl ParallelIterator<Item = f32>, bl
 /// (per-channel median) when usable, otherwise from the bright quantile.
 pub fn analyze(img: &Image3, opts: &ConvertOptions) -> FilmAnalysis {
     let n = img.plane_len();
-    let border = if opts.detect_border { detect_border_mask(img) } else { None };
+    let border = if opts.detect_border {
+        detect_border_mask(img)
+    } else {
+        None
+    };
 
     // fallback estimate: global bright quantile (= film base if no border)
     let fallback_white = value_quantile(img, opts.white_q);
@@ -373,7 +379,8 @@ pub fn analyze(img: &Image3, opts: &ConvertOptions) -> FilmAnalysis {
             for (i, &m) in mask.iter().enumerate() {
                 if m == 1 {
                     for c in 0..3 {
-                        let b = (img.data[c * n + i].clamp(0.0, 1.0) * (HIST_BINS - 1) as f32).round() as usize;
+                        let b = (img.data[c * n + i].clamp(0.0, 1.0) * (HIST_BINS - 1) as f32)
+                            .round() as usize;
                         hist[c][b] += 1;
                     }
                 }
@@ -425,7 +432,12 @@ pub fn analyze(img: &Image3, opts: &ConvertOptions) -> FilmAnalysis {
             d_max[c] = d_min[c] + 0.05;
         }
     }
-    FilmAnalysis { d_min, d_max, base_val, black_val }
+    FilmAnalysis {
+        d_min,
+        d_max,
+        base_val,
+        black_val,
+    }
 }
 
 /// Weighted-zone white balance: neutralizes the channel means
@@ -458,7 +470,9 @@ pub fn zone_wb(img: &mut Image3, anchor_q: f32) {
         let gain = (sum_yw / sum_w / (sum_c[c] / sum_w).max(1e-6)) as f32;
         let gain = gain.clamp(0.5, 2.0);
         let plane = &mut img.data[c * n..(c + 1) * n];
-        plane.par_iter_mut().for_each(|v| *v = (*v * gain).clamp(0.0, 1.0));
+        plane
+            .par_iter_mut()
+            .for_each(|v| *v = (*v * gain).clamp(0.0, 1.0));
     }
 }
 
@@ -485,12 +499,18 @@ pub fn white_point_wb(img: &mut Image3) {
     if count == 0 {
         return;
     }
-    let avg = [(sum[0] / count as f64) as f32, (sum[1] / count as f64) as f32, (sum[2] / count as f64) as f32];
+    let avg = [
+        (sum[0] / count as f64) as f32,
+        (sum[1] / count as f64) as f32,
+        (sum[2] / count as f64) as f32,
+    ];
     let mean = (avg[0] + avg[1] + avg[2]) / 3.0;
     for c in 0..3 {
         let gain = (mean / avg[c].max(1e-3)).clamp(0.5, 2.0);
         let plane = &mut img.data[c * n..(c + 1) * n];
-        plane.par_iter_mut().for_each(|v| *v = (*v * gain).clamp(0.0, 1.0));
+        plane
+            .par_iter_mut()
+            .for_each(|v| *v = (*v * gain).clamp(0.0, 1.0));
     }
 }
 
@@ -533,7 +553,11 @@ mod tests {
         for i in 0..n {
             let (x, y) = (i % w as usize, (i / w as usize) % h as usize);
             let border = (x < 8 || x >= w as usize - 8 || y < 8 || y >= h as usize - 8);
-            let v = if border { 0.9 } else { 0.1 + (x as f32) / 1000.0 };
+            let v = if border {
+                0.9
+            } else {
+                0.1 + (x as f32) / 1000.0
+            };
             for c in 0..3 {
                 img.data[c * n + i] = v;
             }

@@ -17,7 +17,8 @@ pub struct Rgb16 {
 }
 
 pub const RAW_EXTENSIONS: [&str; 15] = [
-    "raf", "nef", "nrw", "cr2", "cr3", "crw", "arw", "srf", "sr2", "orf", "rw2", "rwl", "dng", "3fr", "iii",
+    "raf", "nef", "nrw", "cr2", "cr3", "crw", "arw", "srf", "sr2", "orf", "rw2", "rwl", "dng",
+    "3fr", "iii",
 ];
 
 pub fn is_raw_extension(ext: &str) -> bool {
@@ -134,13 +135,20 @@ fn build_camera_to_srgb(cam_to_xyz: &[[f32; 4]; 3], wb: &[f32; 4]) -> Option<Mat
     let ma_inv = mat_inverse(&MA_BRADFORD)?;
     let adapt = mat_mul(&ma_inv, &mat_mul(&diag, &MA_BRADFORD));
 
-    Some(mat_mul(&SRGB_FROM_XYZ65, &mat_mul(&adapt, &mat_mul(&wb_inv, &cam_xyz))))
+    Some(mat_mul(
+        &SRGB_FROM_XYZ65,
+        &mat_mul(&adapt, &mat_mul(&wb_inv, &cam_xyz)),
+    ))
 }
 
 /// Applies the camera->sRGB matrix to an interleaved RGB16 buffer (in place).
 fn apply_matrix(mut data: Vec<u16>, m: &Mat3) -> Vec<u16> {
     for chunk in data.chunks_exact_mut(3) {
-        let v = [chunk[0] as f32 / 65535.0, chunk[1] as f32 / 65535.0, chunk[2] as f32 / 65535.0];
+        let v = [
+            chunk[0] as f32 / 65535.0,
+            chunk[1] as f32 / 65535.0,
+            chunk[2] as f32 / 65535.0,
+        ];
         let o = mat_apply(m, v);
         chunk[0] = (o[0].clamp(0.0, 1.0) * 65535.0) as u16;
         chunk[1] = (o[1].clamp(0.0, 1.0) * 65535.0) as u16;
@@ -175,7 +183,8 @@ pub fn load_raw(path: &Path) -> Result<Rgb16, String> {
     if matches!(&raw.photometric, RawPhotometricInterpretation::BlackIsZero) {
         return Err("monochrome RAW (BlackIsZero) not supported yet".into());
     }
-    raw.apply_scaling().map_err(|e| format!("RAW normalization: {e}"))?;
+    raw.apply_scaling()
+        .map_err(|e| format!("RAW normalization: {e}"))?;
     let t_scale = t1.elapsed();
 
     let (full_w, full_h) = (raw.width, raw.height);
@@ -260,7 +269,9 @@ pub fn load_raw(path: &Path) -> Result<Rgb16, String> {
                 data = apply_matrix(data, &m);
             }
             None => {
-                eprintln!("[curve] camera colorimetric matrix unavailable/invalid: sensor RGB kept");
+                eprintln!(
+                    "[curve] camera colorimetric matrix unavailable/invalid: sensor RGB kept"
+                );
             }
         }
     }
@@ -268,10 +279,20 @@ pub fn load_raw(path: &Path) -> Result<Rgb16, String> {
     let t_build = t2.elapsed();
     eprintln!(
         "[curve] RAW {}x{} (crop {}x{}) : decode {:.2}s, normalization {:.2}s, demosaic {:.2}s",
-        full_w, full_h, sw, sh, t_decode.as_secs_f32(), t_scale.as_secs_f32(), t_build.as_secs_f32()
+        full_w,
+        full_h,
+        sw,
+        sh,
+        t_decode.as_secs_f32(),
+        t_scale.as_secs_f32(),
+        t_build.as_secs_f32()
     );
 
-    Ok(Rgb16 { w: sw as u32, h: sh as u32, data })
+    Ok(Rgb16 {
+        w: sw as u32,
+        h: sh as u32,
+        data,
+    })
 }
 
 /// Interpolation plan precomputed per CFA period: for each channel and
@@ -281,7 +302,12 @@ pub enum Interp {
     /// the site carries this channel: direct value
     Same,
     /// weighted average (1/d²) of the nearest samples of the channel
-    Avg { dx: [i32; 16], dy: [i32; 16], w: [f32; 16], n: usize },
+    Avg {
+        dx: [i32; 16],
+        dy: [i32; 16],
+        w: [f32; 16],
+        n: usize,
+    },
 }
 
 /// Builds the plan for a `pw x ph` period, `color(x, y) -> channel`.
@@ -292,7 +318,11 @@ pub enum Interp {
 /// blue are absent from many 3x3 neighborhoods, the search widens.
 /// (Falling back to the site's own value mixed channels and created
 /// a very visible red/green pattern after inversion.)
-pub fn build_interp_plan(pw: usize, ph: usize, color: impl Fn(i32, i32) -> usize + Copy) -> Vec<Interp> {
+pub fn build_interp_plan(
+    pw: usize,
+    ph: usize,
+    color: impl Fn(i32, i32) -> usize + Copy,
+) -> Vec<Interp> {
     let mut plan = vec![Interp::Same; 3 * pw * ph];
     for py in 0..ph {
         for px in 0..pw {
@@ -325,7 +355,12 @@ pub fn build_interp_plan(pw: usize, ph: usize, color: impl Fn(i32, i32) -> usize
                 plan[(py * pw + px) * 3 + c] = if n > 0 {
                     Interp::Avg { dx, dy, w, n }
                 } else {
-                    Interp::Avg { dx: [0; 16], dy: [0; 16], w: [1.0; 16], n: 1 } // CFA without this channel
+                    Interp::Avg {
+                        dx: [0; 16],
+                        dy: [0; 16],
+                        w: [1.0; 16],
+                        n: 1,
+                    } // CFA without this channel
                 };
             }
         }
@@ -350,35 +385,45 @@ pub fn demosaic_window(
     let (pw, ph) = period;
 
     let mut out = vec![0u16; 3 * sw * sh];
-    out.par_chunks_mut(3 * sw).enumerate().for_each(|(yi, row)| {
-        let y = y0 + yi;
-        let py = y % ph;
-        let row_base = y * width;
-        for xi in 0..sw {
-            let x = x0 + xi;
-            let px = x % pw;
-            let v0 = data[row_base + x];
-            for c in 0..3 {
-                let val = match plan[(py * pw + px) * 3 + c] {
-                    Interp::Same => v0,
-                    Interp::Avg { dx, dy, w, n } => {
-                        let mut sum = 0f32;
-                        let mut wsum = 0f32;
-                        for k in 0..n {
-                            let nx = x as i64 + dx[k] as i64;
-                            let ny = y as i64 + dy[k] as i64;
-                            if nx >= 0 && ny >= 0 && (nx as usize) < width && (ny as usize) < height {
-                                sum += w[k] * data[(ny as usize) * width + nx as usize];
-                                wsum += w[k];
+    out.par_chunks_mut(3 * sw)
+        .enumerate()
+        .for_each(|(yi, row)| {
+            let y = y0 + yi;
+            let py = y % ph;
+            let row_base = y * width;
+            for xi in 0..sw {
+                let x = x0 + xi;
+                let px = x % pw;
+                let v0 = data[row_base + x];
+                for c in 0..3 {
+                    let val = match plan[(py * pw + px) * 3 + c] {
+                        Interp::Same => v0,
+                        Interp::Avg { dx, dy, w, n } => {
+                            let mut sum = 0f32;
+                            let mut wsum = 0f32;
+                            for k in 0..n {
+                                let nx = x as i64 + dx[k] as i64;
+                                let ny = y as i64 + dy[k] as i64;
+                                if nx >= 0
+                                    && ny >= 0
+                                    && (nx as usize) < width
+                                    && (ny as usize) < height
+                                {
+                                    sum += w[k] * data[(ny as usize) * width + nx as usize];
+                                    wsum += w[k];
+                                }
+                            }
+                            if wsum > 0.0 {
+                                sum / wsum
+                            } else {
+                                v0
                             }
                         }
-                        if wsum > 0.0 { sum / wsum } else { v0 }
-                    }
-                };
-                row[3 * xi + c] = (val.clamp(0.0, 1.0) * 65535.0) as u16;
+                    };
+                    row[3 * xi + c] = (val.clamp(0.0, 1.0) * 65535.0) as u16;
+                }
             }
-        }
-    });
+        });
     out
 }
 
@@ -396,7 +441,8 @@ mod tests {
         for y in 0..h {
             for x in 0..w {
                 for c in 0..3 {
-                    scene[3 * (y * w + x) + c] = 0.1 + 0.03 * c as f32 + 0.003 * x as f32 + 0.001 * y as f32;
+                    scene[3 * (y * w + x) + c] =
+                        0.1 + 0.03 * c as f32 + 0.003 * x as f32 + 0.001 * y as f32;
                 }
             }
         }
@@ -407,7 +453,9 @@ mod tests {
                 mosaic[y * w + x] = scene[3 * (y * w + x) + s];
             }
         }
-        let plan = build_interp_plan(2, 2, |x: i32, y: i32| pattern[(y.rem_euclid(2)) as usize][(x.rem_euclid(2)) as usize]);
+        let plan = build_interp_plan(2, 2, |x: i32, y: i32| {
+            pattern[(y.rem_euclid(2)) as usize][(x.rem_euclid(2)) as usize]
+        });
         let full = demosaic_window(&mosaic, w, h, 0, 0, w, h, (2, 2), &plan);
         let mut max_err = 0f32;
         for i in 0..(w * h) {
@@ -437,7 +485,8 @@ mod tests {
             [0.0, D50_WHITE[1], 0.0, 0.0],
             [0.0, 0.0, D50_WHITE[2], 0.0],
         ];
-        let m = build_camera_to_srgb(&xyz_to_cam_rows, &[1.0, 1.0, 1.0, 1.0]).expect("matrix built");
+        let m =
+            build_camera_to_srgb(&xyz_to_cam_rows, &[1.0, 1.0, 1.0, 1.0]).expect("matrix built");
         let w = mat_apply(&m, [1.0, 1.0, 1.0]);
         for c in 0..3 {
             assert!((w[c] - 1.0).abs() < 0.02, "channel {c}: {}", w[c]);

@@ -101,7 +101,9 @@ pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
             let v: Vec<f32> = (y0..y1).map(|y| lum_at(x, y)).collect();
             let mu = v.iter().sum::<f32>() / v.len().max(1) as f32;
             m.push(mu);
-            sd.push((v.iter().map(|q| (q - mu) * (q - mu)).sum::<f32>() / v.len().max(1) as f32).sqrt());
+            sd.push(
+                (v.iter().map(|q| (q - mu) * (q - mu)).sum::<f32>() / v.len().max(1) as f32).sqrt(),
+            );
         }
         let (a, b) = trim(&m, &sd);
         x0 += a;
@@ -111,7 +113,9 @@ pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
             let v: Vec<f32> = (x0..x1).map(|x| lum_at(x, y)).collect();
             let mu = v.iter().sum::<f32>() / v.len().max(1) as f32;
             m.push(mu);
-            sd.push((v.iter().map(|q| (q - mu) * (q - mu)).sum::<f32>() / v.len().max(1) as f32).sqrt());
+            sd.push(
+                (v.iter().map(|q| (q - mu) * (q - mu)).sum::<f32>() / v.len().max(1) as f32).sqrt(),
+            );
         }
         let (a, b) = trim(&m, &sd);
         y0 += a;

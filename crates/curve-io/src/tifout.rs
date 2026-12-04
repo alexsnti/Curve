@@ -106,7 +106,7 @@ pub fn build_srgb_gamma_icc() -> Vec<u8> {
     out[12..16].copy_from_slice(b"mntr"); // device class
     out[16..20].copy_from_slice(b"RGB "); // data color space
     out[20..24].copy_from_slice(b"XYZ "); // PCS
-    // date: 2025-01-01 00:00:00
+                                          // date: 2025-01-01 00:00:00
     for (i, v) in [2025u16, 1, 1, 0, 0, 0].iter().enumerate() {
         out[24 + 2 * i..26 + 2 * i].copy_from_slice(&v.to_be_bytes());
     }
@@ -188,19 +188,97 @@ pub fn save_tiff_rgb16_icc(
         Some([lo as u8, (lo >> 8) as u8, 0, 0])
     };
     let entries: [Entry; 13] = [
-        Entry { tag: 256, typ: T_LONG, count: 1, value: w, inline_bytes: None }, // ImageWidth
-        Entry { tag: 257, typ: T_LONG, count: 1, value: h, inline_bytes: None }, // ImageLength
-        Entry { tag: 258, typ: T_SHORT, count: 3, value: off_bits, inline_bytes: None }, // BitsPerSample
-        Entry { tag: 259, typ: T_SHORT, count: 1, value: 1, inline_bytes: inline(1) }, // Compression: none
-        Entry { tag: 262, typ: T_SHORT, count: 1, value: 2, inline_bytes: inline(2) }, // Photometric: RGB
-        Entry { tag: 273, typ: T_LONG, count: 1, value: off_pixels, inline_bytes: None }, // StripOffsets
-        Entry { tag: 277, typ: T_SHORT, count: 1, value: 3, inline_bytes: inline(3) }, // SamplesPerPixel
-        Entry { tag: 278, typ: T_LONG, count: 1, value: h, inline_bytes: None }, // RowsPerStrip
-        Entry { tag: 279, typ: T_LONG, count: 1, value: pixel_bytes, inline_bytes: None }, // StripByteCounts
-        Entry { tag: 282, typ: T_LONG, count: 1, value: off_xres, inline_bytes: None }, // XResolution
-        Entry { tag: 283, typ: T_LONG, count: 1, value: off_yres, inline_bytes: None }, // YResolution
-        Entry { tag: 296, typ: T_SHORT, count: 1, value: 2, inline_bytes: inline(2) }, // ResolutionUnit: inch
-        Entry { tag: 34675, typ: T_UNDEF, count: icc.len() as u32, value: off_icc, inline_bytes: None }, // ICCProfile
+        Entry {
+            tag: 256,
+            typ: T_LONG,
+            count: 1,
+            value: w,
+            inline_bytes: None,
+        }, // ImageWidth
+        Entry {
+            tag: 257,
+            typ: T_LONG,
+            count: 1,
+            value: h,
+            inline_bytes: None,
+        }, // ImageLength
+        Entry {
+            tag: 258,
+            typ: T_SHORT,
+            count: 3,
+            value: off_bits,
+            inline_bytes: None,
+        }, // BitsPerSample
+        Entry {
+            tag: 259,
+            typ: T_SHORT,
+            count: 1,
+            value: 1,
+            inline_bytes: inline(1),
+        }, // Compression: none
+        Entry {
+            tag: 262,
+            typ: T_SHORT,
+            count: 1,
+            value: 2,
+            inline_bytes: inline(2),
+        }, // Photometric: RGB
+        Entry {
+            tag: 273,
+            typ: T_LONG,
+            count: 1,
+            value: off_pixels,
+            inline_bytes: None,
+        }, // StripOffsets
+        Entry {
+            tag: 277,
+            typ: T_SHORT,
+            count: 1,
+            value: 3,
+            inline_bytes: inline(3),
+        }, // SamplesPerPixel
+        Entry {
+            tag: 278,
+            typ: T_LONG,
+            count: 1,
+            value: h,
+            inline_bytes: None,
+        }, // RowsPerStrip
+        Entry {
+            tag: 279,
+            typ: T_LONG,
+            count: 1,
+            value: pixel_bytes,
+            inline_bytes: None,
+        }, // StripByteCounts
+        Entry {
+            tag: 282,
+            typ: T_LONG,
+            count: 1,
+            value: off_xres,
+            inline_bytes: None,
+        }, // XResolution
+        Entry {
+            tag: 283,
+            typ: T_LONG,
+            count: 1,
+            value: off_yres,
+            inline_bytes: None,
+        }, // YResolution
+        Entry {
+            tag: 296,
+            typ: T_SHORT,
+            count: 1,
+            value: 2,
+            inline_bytes: inline(2),
+        }, // ResolutionUnit: inch
+        Entry {
+            tag: 34675,
+            typ: T_UNDEF,
+            count: icc.len() as u32,
+            value: off_icc,
+            inline_bytes: None,
+        }, // ICCProfile
     ];
 
     let ifd_size = 2 + 12 * entries.len() + 4;
@@ -212,11 +290,13 @@ pub fn save_tiff_rgb16_icc(
     buf[4..8].copy_from_slice(&off_ifd.to_le_bytes());
 
     // pixels (native LE)
-    buf[off_pixels as usize..off_pixels as usize + pixel_bytes as usize].copy_from_slice(bytemuck_bytes(data));
+    buf[off_pixels as usize..off_pixels as usize + pixel_bytes as usize]
+        .copy_from_slice(bytemuck_bytes(data));
 
     // bits per sample
     for (i, b) in [16u16, 16, 16].iter().enumerate() {
-        buf[off_bits as usize + 2 * i..off_bits as usize + 2 * i + 2].copy_from_slice(&b.to_le_bytes());
+        buf[off_bits as usize + 2 * i..off_bits as usize + 2 * i + 2]
+            .copy_from_slice(&b.to_le_bytes());
     }
     // resolutions 72/1
     for off in [off_xres, off_yres] {

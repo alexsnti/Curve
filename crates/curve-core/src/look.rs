@@ -34,13 +34,25 @@ pub struct HueLook {
 
 impl Default for HueLook {
     fn default() -> Self {
-        HueLook { hue: [0.0; 8], sat: [0.0; 8], contrast: 1.0, gamma: 1.0, tint: 0.0, chroma: 0.0, warmth: 0.0, magenta: 0.0 }
+        HueLook {
+            hue: [0.0; 8],
+            sat: [0.0; 8],
+            contrast: 1.0,
+            gamma: 1.0,
+            tint: 0.0,
+            chroma: 0.0,
+            warmth: 0.0,
+            magenta: 0.0,
+        }
     }
 }
 
 impl HueLook {
     pub fn is_identity(&self) -> bool {
-        self.hue.iter().chain(self.sat.iter()).all(|v| v.abs() < 1e-6)
+        self.hue
+            .iter()
+            .chain(self.sat.iter())
+            .all(|v| v.abs() < 1e-6)
             && (self.contrast - 1.0).abs() < 1e-6
             && (self.gamma - 1.0).abs() < 1e-6
             && self.tint.abs() < 1e-6
@@ -97,11 +109,19 @@ fn tone(x: f32, contrast: f32, gamma: f32) -> f32 {
 
 fn enc(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
-    if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+    if x <= 0.0031308 {
+        12.92 * x
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
 }
 
 fn dec(x: f32) -> f32 {
-    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// Starting points for the look, one per character. The values are Curve's own
@@ -226,7 +246,10 @@ mod tests {
         look.sat[0] = -0.5;
         let blue = [0.2, 0.3, 0.8];
         let o = px(blue, look);
-        assert!(o.iter().zip(blue.iter()).all(|(a, b)| (a - b).abs() < 1e-4), "{o:?}");
+        assert!(
+            o.iter().zip(blue.iter()).all(|(a, b)| (a - b).abs() < 1e-4),
+            "{o:?}"
+        );
         let red = px([0.8, 0.3, 0.3], look);
         assert!(red[0] - red[1] < 0.8 - 0.3);
     }
@@ -254,7 +277,15 @@ mod tests {
         let p0 = look.apply_rgb([0.2, 0.1, 0.3]);
         let p1 = look.apply_rgb([0.6, 0.4, 0.2]);
         HueLookStage { look }.run(&mut img);
-        assert!((img.data[0] - p0[0]).abs() < 1e-6 && (img.data[2] - p0[1]).abs() < 1e-6 && (img.data[4] - p0[2]).abs() < 1e-6);
-        assert!((img.data[1] - p1[0]).abs() < 1e-6 && (img.data[3] - p1[1]).abs() < 1e-6 && (img.data[5] - p1[2]).abs() < 1e-6);
+        assert!(
+            (img.data[0] - p0[0]).abs() < 1e-6
+                && (img.data[2] - p0[1]).abs() < 1e-6
+                && (img.data[4] - p0[2]).abs() < 1e-6
+        );
+        assert!(
+            (img.data[1] - p1[0]).abs() < 1e-6
+                && (img.data[3] - p1[1]).abs() < 1e-6
+                && (img.data[5] - p1[2]).abs() < 1e-6
+        );
     }
 }

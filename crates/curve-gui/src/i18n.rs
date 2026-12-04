@@ -76,7 +76,9 @@ fn pref_path() -> Option<PathBuf> {
 
 /// Reads the saved language (English when none was chosen).
 pub fn load_pref() {
-    let saved = pref_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| Lang::from_code(&s));
+    let saved = pref_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| Lang::from_code(&s));
     set_lang(saved.unwrap_or(Lang::En));
 }
 
@@ -407,7 +409,10 @@ mod tests {
                 rest = after;
             }
         }
-        assert!(missing.is_empty(), "texts without a translation: {missing:#?}");
+        assert!(
+            missing.is_empty(),
+            "texts without a translation: {missing:#?}"
+        );
     }
 
     #[test]

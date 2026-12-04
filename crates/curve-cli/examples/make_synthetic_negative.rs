@@ -50,7 +50,14 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
 
-    save_rgb16(&out, &Rgb16 { w: w as u32, h: h as u32, data })?;
+    save_rgb16(
+        &out,
+        &Rgb16 {
+            w: w as u32,
+            h: h as u32,
+            data,
+        },
+    )?;
     eprintln!("synthetic negative written: {}", out.display());
     Ok(())
 }

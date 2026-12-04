@@ -10,8 +10,8 @@
 //! Usage: cargo run --release -p curve-cli --example physical_check
 
 use curve_core::{
-    compose_luts, film_profile, AutoTone, ConvertNegative, ConvertOptions, EncodeOutput, Image3, InversionMode,
-    Pipeline, ToneCurveApply, TonePreset, WBMode,
+    compose_luts, film_profile, AutoTone, ConvertNegative, ConvertOptions, EncodeOutput, Image3,
+    InversionMode, Pipeline, ToneCurveApply, TonePreset, WBMode,
 };
 
 fn main() {
@@ -36,12 +36,25 @@ fn main() {
         }
     }
 
-    for (label, inv) in [("density", InversionMode::Density), ("linear", InversionMode::Linear)] {
+    for (label, inv) in [
+        ("density", InversionMode::Density),
+        ("linear", InversionMode::Linear),
+    ] {
         let mut im = img.clone();
-        let opts = ConvertOptions { inversion: inv, wb: WBMode::None, detect_border: false, ..Default::default() };
+        let opts = ConvertOptions {
+            inversion: inv,
+            wb: WBMode::None,
+            detect_border: false,
+            ..Default::default()
+        };
         Pipeline::new()
-            .push(Box::new(ConvertNegative { opts, analysis: None }))
-            .push(Box::new(ToneCurveApply { luts: compose_luts(film_profile("generic"), TonePreset::Print) }))
+            .push(Box::new(ConvertNegative {
+                opts,
+                analysis: None,
+            }))
+            .push(Box::new(ToneCurveApply {
+                luts: compose_luts(film_profile("generic"), TonePreset::Print),
+            }))
             .push(Box::new(AutoTone))
             .push(Box::new(EncodeOutput))
             .execute(&mut im);

@@ -141,7 +141,8 @@ curve convert <input...> -o <dir> [--profile portra-400] [--tone cinematic]
               [--crop auto|manual] [--16bit] [--format tiff|jpeg]
 curve analyze <input>                      # dump analysis JSON (d_min/d_max/wb)
 curve presets list|show <id>
-curve profile-fit <target.tif> <source.tif>  # (v2) profile calibration from a pair
+curve profile-fit <target.tif> <source.tif>  # (v2+) — first form shipped as
+                                             # `curve calib --fit`, see §10
 ```
 
 Parallelism: `rayon` across images and across stages in batches. Cancellable (clean ctrl-c), progress bar (`indicatif`).
@@ -172,3 +173,33 @@ Parallelism: `rayon` across images and across stages in batches. Cancellable (cl
 - **Spline stability**: enforce monotonicity (Fritsch-Carlson algorithm), otherwise banding artifacts.
 - **Color spaces**: all computation in linear, gamma conversion **only on export**; write the ICC tag in the TIFF to avoid surprises.
 - **Comparative results**: the quality reference is NLP/VueScan conversions of the same scans; plan a side-by-side comparison harness from M2.
+
+## 10. Color calibration (implemented)
+
+`curve-core::calib` + CLI `curve calib`: ColorChecker Classic as the absolute
+reference, CIEDE2000 as the error metric.
+
+- **Colorimetry**: sRGB → XYZ → Lab (D65). The EOTF of the measured file is a
+  parameter (`--trc srgb|g22`): real sRGB for standard exports, pure gamma 2.2
+  for Curve's own output space.
+- **Sampling**: 4 corner-patch centers (A1, A6, D6, D1) → bilinear 6×4 grid,
+  per-channel median over a disc (20 % of the patch spacing), robust to dust
+  and slight misregistration.
+- **Report mode** (positive file, any converter — Curve, NLP, VueScan):
+  per-patch ΔE00 + signed ΔL/ΔC/Δh, mean/p95/max, mean over the D-row
+  neutrals (the cast people actually notice).
+- **Fit mode** (`--negative-scan --fit`): runs Linearize + ConvertNegative
+  (auto-tone OFF, tone = linear: the measurement must see the pre-LUT linear
+  image), samples the patches at the LUT-application point, then Nelder-Mead
+  over the 12 y-values of a `FilmProfile` (fixed knots x = 0/0.3/0.65/1).
+  Objective = mean ΔE00 + soft monotonicity penalty. Output = Rust snippet
+  ready to paste into `FILM_PROFILES` + JSON (`--out`).
+- **Tests**: CIEDE2000 validated on the Sharma et al. (2005) vectors (pairs
+  1–8, 23–24, exact to 1e-3); chart sampler on a rasterized synthetic chart;
+  fit recovers a deliberately bent profile to mean ΔE00 < 1.5.
+- **Reference chart values**: nominal sRGB coordinates published for the
+  ColorChecker Classic (BabelColor/Pascale averages). A physically measured,
+  per-chart reference beats the nominal table — charts age.
+
+This pulls the "golden test" (§7.3) and `profile-fit` (§6) plans forward:
+the harness exists; each film stock now needs its own photographed chart.

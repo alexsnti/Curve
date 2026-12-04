@@ -4,8 +4,8 @@
 //! Usage: cargo run --release -p curve-cli --example diag_convert
 
 use curve_core::{
-    compose_luts, ConvertNegative, ConvertOptions, EncodeOutput, Image3, Linearize,
-    Pipeline, PreSaturation, ToneCurveApply, TonePreset,
+    compose_luts, ConvertNegative, ConvertOptions, EncodeOutput, Image3, Linearize, Pipeline,
+    PreSaturation, ToneCurveApply, TonePreset,
 };
 use rayon::prelude::*;
 
@@ -57,7 +57,11 @@ fn main() {
                 scan[c * n + i] = if bg {
                     1e-4f32 // background: density ~4, outside the film
                 } else {
-                    let e = if base { S_LO } else { scene_lin(scene[3 * i + c]) };
+                    let e = if base {
+                        S_LO
+                    } else {
+                        scene_lin(scene[3 * i + c])
+                    };
                     10f32.powf(-(d_min[c] + gamma[c] * (e / S_LO).log10()))
                 };
             }
@@ -67,11 +71,13 @@ fn main() {
     // conversion with the real pipeline (generic, white-point WB, border ON)
     let mut img = Image3 { w, h, data: scan };
     let opts = ConvertOptions::default(); // border on, WB dynamic
-    // black probe: common pixel set
+                                          // black probe: common pixel set
     let y = curve_core::luminance_map(&img);
     let y_dark = curve_core::dark_quantile_excluding_spike(y.par_iter().copied(), 0.0002);
     let y_floor = 10f32.powf(-3.4f32);
-    let set: Vec<usize> = (0..n).filter(|&i| y[i] <= y_dark * 1.03 && y[i] >= y_floor).collect();
+    let set: Vec<usize> = (0..n)
+        .filter(|&i| y[i] <= y_dark * 1.03 && y[i] >= y_floor)
+        .collect();
     let med = |vals: &mut Vec<f32>| -> f32 {
         vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
         vals.get(vals.len() / 2).copied().unwrap_or(f32::NAN)
@@ -105,30 +111,53 @@ fn main() {
         let q0002 = srt[(0.002 * (srt.len() - 1) as f64) as usize];
         println!(
             "PLANE {} : q99={:.4} q0.2%={:.4} min={:.4} max={:.4}",
-            c, q99, q0002, srt[0], srt[srt.len() - 1]
+            c,
+            q99,
+            q0002,
+            srt[0],
+            srt[srt.len() - 1]
         );
     }
     println!(
         "PROBE without border : dmin=[{:.3},{:.3},{:.3}] dmax=[{:.3},{:.3},{:.3}]",
-        a_off.d_min[0], a_off.d_min[1], a_off.d_min[2], a_off.d_max[0], a_off.d_max[1], a_off.d_max[2]
+        a_off.d_min[0],
+        a_off.d_min[1],
+        a_off.d_min[2],
+        a_off.d_max[0],
+        a_off.d_max[1],
+        a_off.d_max[2]
     );
     println!(
         "PROBE with border : dmin=[{:.3},{:.3},{:.3}] dmax=[{:.3},{:.3},{:.3}]",
-        a_probe.d_min[0], a_probe.d_min[1], a_probe.d_min[2],
-        a_probe.d_max[0], a_probe.d_max[1], a_probe.d_max[2]
+        a_probe.d_min[0],
+        a_probe.d_min[1],
+        a_probe.d_min[2],
+        a_probe.d_max[0],
+        a_probe.d_max[1],
+        a_probe.d_max[2]
     );
-    let dmax_exp: Vec<f32> = (0..3).map(|c| d_min[c] + gamma[c] * (1.0 / S_LO).log10()).collect();
+    let dmax_exp: Vec<f32> = (0..3)
+        .map(|c| d_min[c] + gamma[c] * (1.0 / S_LO).log10())
+        .collect();
     println!(
         "expected : dmin=[{:.3},{:.3},{:.3}] dmax=[{:.3},{:.3},{:.3}]",
         d_min[0], d_min[1], d_min[2], dmax_exp[0], dmax_exp[1], dmax_exp[2]
     );
     // film_gamma = green gamma: the scene range is then exact
-    let opts = ConvertOptions { film_gamma: gamma[1], ..opts };
+    let opts = ConvertOptions {
+        film_gamma: gamma[1],
+        ..opts
+    };
     Pipeline::new()
         .push(Box::new(Linearize { gamma_in: 1.0 }))
         .push(Box::new(PreSaturation { amount: 1.0 }))
-        .push(Box::new(ConvertNegative { opts, analysis: None }))
-        .push(Box::new(ToneCurveApply { luts: compose_luts(None, TonePreset::Linear) }))
+        .push(Box::new(ConvertNegative {
+            opts,
+            analysis: None,
+        }))
+        .push(Box::new(ToneCurveApply {
+            luts: compose_luts(None, TonePreset::Linear),
+        }))
         .push(Box::new(EncodeOutput))
         .execute(&mut img);
     println!("analysis : {}", curve_core::LAST_ANALYSIS.lock().unwrap());
@@ -151,7 +180,12 @@ fn main() {
     let nn = (w as usize - 2 * bw) * (h as usize - 2 * bw);
     for c in 0..3 {
         let rms = (err[c] / nn as f64).sqrt();
-        println!("channel {} : RMS = {:.4}  max = {:.4}", ["R", "G", "B"][c], rms, max_err[c]);
+        println!(
+            "channel {} : RMS = {:.4}  max = {:.4}",
+            ["R", "G", "B"][c],
+            rms,
+            max_err[c]
+        );
     }
 
     // dump: conversion and expected side by side as TIFF

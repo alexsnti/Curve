@@ -3,8 +3,8 @@
 use crate::image::Image3;
 use crate::stages::FilmAnalysis;
 use crate::stages::{
-    analyze, dark_quantile_excluding_spike, luminance, slice_quantile, value_quantile, white_point_wb, zone_wb,
-    ColorModel, ConvertOptions, InversionMode, LAST_ANALYSIS, WBMode,
+    analyze, dark_quantile_excluding_spike, luminance, slice_quantile, value_quantile,
+    white_point_wb, zone_wb, ColorModel, ConvertOptions, InversionMode, WBMode, LAST_ANALYSIS,
 };
 use rayon::prelude::*;
 
@@ -86,7 +86,9 @@ impl Stage for PreSaturation {
         let mut lum = vec![0f32; n];
         {
             let (r, g, b) = img.planes();
-            lum.par_iter_mut().enumerate().for_each(|(i, l)| *l = luminance(r[i], g[i], b[i]));
+            lum.par_iter_mut()
+                .enumerate()
+                .for_each(|(i, l)| *l = luminance(r[i], g[i], b[i]));
         }
         img.data.par_chunks_mut(n).for_each(|plane| {
             plane.par_iter_mut().zip(lum.par_iter()).for_each(|(v, l)| {
@@ -279,12 +281,15 @@ fn slide_convert(img: &mut Image3, opts: &ConvertOptions) {
     let lo = value_quantile(img, lo_q);
     let hi = value_quantile(img, 1.0 - opts.black_q);
     let n = img.plane_len();
-    img.data.par_chunks_mut(n).enumerate().for_each(|(c, plane)| {
-        let span = (hi[c] - lo[c]).max(0.01);
-        plane.par_iter_mut().for_each(|v| {
-            *v = ((*v - lo[c]) / span).clamp(0.0, 1.0);
+    img.data
+        .par_chunks_mut(n)
+        .enumerate()
+        .for_each(|(c, plane)| {
+            let span = (hi[c] - lo[c]).max(0.01);
+            plane.par_iter_mut().for_each(|v| {
+                *v = ((*v - lo[c]) / span).clamp(0.0, 1.0);
+            });
         });
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -399,9 +404,15 @@ pub fn tone_points(tone: crate::stages::TonePreset) -> Option<&'static [(f32, f3
         crate::stages::TonePreset::Soft => {
             Some(&[(0.0, 0.02), (0.3, 0.315), (0.7, 0.72), (1.0, 0.98)][..])
         }
-        crate::stages::TonePreset::Cinematic => {
-            Some(&[(0.0, 0.06), (0.25, 0.30), (0.5, 0.515), (0.75, 0.72), (1.0, 0.95)][..])
-        }
+        crate::stages::TonePreset::Cinematic => Some(
+            &[
+                (0.0, 0.06),
+                (0.25, 0.30),
+                (0.5, 0.515),
+                (0.75, 0.72),
+                (1.0, 0.95),
+            ][..],
+        ),
         crate::stages::TonePreset::Deep => {
             Some(&[(0.0, 0.0), (0.3, 0.26), (0.7, 0.78), (1.0, 1.0)][..])
         }
@@ -409,31 +420,41 @@ pub fn tone_points(tone: crate::stages::TonePreset) -> Option<&'static [(f32, f3
             // print curve: X (linear inverted) aligned on stops below
             // white (1 stop ≈ X 0.143 over a 7-stop range); 1 stop
             // below white comes out at 0.85, 2 at 0.72, 3 at 0.58, etc.
-            Some(&[
-                (0.0, 0.0),
-                (0.29, 0.22),
-                (0.43, 0.40),
-                (0.57, 0.58),
-                (0.71, 0.72),
-                (0.857, 0.85),
-                (1.0, 1.0),
-            ][..])
+            Some(
+                &[
+                    (0.0, 0.0),
+                    (0.29, 0.22),
+                    (0.43, 0.40),
+                    (0.57, 0.58),
+                    (0.71, 0.72),
+                    (0.857, 0.85),
+                    (1.0, 1.0),
+                ][..],
+            )
         }
     }
 }
 
 /// Composition LUT: film profile then tone curve, per channel.
-pub fn compose_luts(profile: Option<&FilmProfile>, tone: crate::stages::TonePreset) -> [Vec<f32>; 3] {
+pub fn compose_luts(
+    profile: Option<&FilmProfile>,
+    tone: crate::stages::TonePreset,
+) -> [Vec<f32>; 3] {
     let mut out: [Vec<f32>; 3] = Default::default();
     for c in 0..3 {
         let base = match profile {
             Some(p) => monotone_lut(&p.points[c], LUT_SIZE),
-            None => (0..LUT_SIZE).map(|i| i as f32 / (LUT_SIZE - 1) as f32).collect(),
+            None => (0..LUT_SIZE)
+                .map(|i| i as f32 / (LUT_SIZE - 1) as f32)
+                .collect(),
         };
         match tone_points(tone) {
             Some(tp) => {
                 let t = monotone_lut(tp, LUT_SIZE);
-                out[c] = base.into_iter().map(|v| t[(v * (LUT_SIZE - 1) as f32).round() as usize]).collect();
+                out[c] = base
+                    .into_iter()
+                    .map(|v| t[(v * (LUT_SIZE - 1) as f32).round() as usize])
+                    .collect();
             }
             None => out[c] = base,
         }
@@ -455,15 +476,22 @@ impl Stage for ToneCurveApply {
 
     fn run(&self, img: &mut Image3) {
         let n = img.plane_len();
-        let luts: Vec<Vec<f32>> = self.luts.iter().map(|l| l.iter().map(|y| y.powf(2.2)).collect()).collect();
-        img.data.par_chunks_mut(n).enumerate().for_each(|(c, plane)| {
-            let lut = &luts[c];
-            let max = (LUT_SIZE - 1) as f32;
-            plane.par_iter_mut().for_each(|v| {
-                let x = (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * max).round() as usize;
-                *v = lut[x];
+        let luts: Vec<Vec<f32>> = self
+            .luts
+            .iter()
+            .map(|l| l.iter().map(|y| y.powf(2.2)).collect())
+            .collect();
+        img.data
+            .par_chunks_mut(n)
+            .enumerate()
+            .for_each(|(c, plane)| {
+                let lut = &luts[c];
+                let max = (LUT_SIZE - 1) as f32;
+                plane.par_iter_mut().for_each(|v| {
+                    let x = (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * max).round() as usize;
+                    *v = lut[x];
+                });
             });
-        });
     }
 }
 
@@ -562,7 +590,12 @@ mod tests {
             inversion: InversionMode::Density,
             ..Default::default()
         };
-        Pipeline::new().push(Box::new(ConvertNegative { opts, analysis: None })).execute(&mut img);
+        Pipeline::new()
+            .push(Box::new(ConvertNegative {
+                opts,
+                analysis: None,
+            }))
+            .execute(&mut img);
 
         let n = img.plane_len();
         let mut err = 0f64;
@@ -594,14 +627,25 @@ mod tests {
             inversion: InversionMode::Density,
             ..Default::default()
         };
-        Pipeline::new().push(Box::new(ConvertNegative { opts, analysis: None })).execute(&mut img);
+        Pipeline::new()
+            .push(Box::new(ConvertNegative {
+                opts,
+                analysis: None,
+            }))
+            .execute(&mut img);
         let n = img.plane_len();
         let y = 4;
         for x in 1..w {
             let i = y * w + x;
-            assert!(img.data[n + i] >= img.data[n + i - 1], "not increasing at x={x}");
+            assert!(
+                img.data[n + i] >= img.data[n + i - 1],
+                "not increasing at x={x}"
+            );
             let (r, g, b) = (img.data[i], img.data[n + i], img.data[2 * n + i]);
-            assert!((r - g).abs() < 0.01 && (b - g).abs() < 0.01, "color cast at x={x}: {r} {g} {b}");
+            assert!(
+                (r - g).abs() < 0.01 && (b - g).abs() < 0.01,
+                "color cast at x={x}: {r} {g} {b}"
+            );
         }
     }
 
@@ -615,8 +659,15 @@ mod tests {
         };
         let flat = run(1.0, [0.8, 0.5, 0.4]);
         let sep = run(1.4, [0.8, 0.5, 0.4]);
-        assert!(sep[0] > flat[0] && sep[2] < flat[2], "not more saturated: {flat:?} -> {sep:?}");
-        assert_eq!(run(1.0, [0.5; 3]), run(1.4, [0.5; 3]), "a gray must stay unchanged");
+        assert!(
+            sep[0] > flat[0] && sep[2] < flat[2],
+            "not more saturated: {flat:?} -> {sep:?}"
+        );
+        assert_eq!(
+            run(1.0, [0.5; 3]),
+            run(1.4, [0.5; 3]),
+            "a gray must stay unchanged"
+        );
     }
 
     #[test]
@@ -629,10 +680,21 @@ mod tests {
             auto_tone: false,
             ..Default::default()
         };
-        Pipeline::new().push(Box::new(ConvertNegative { opts, analysis: None })).execute(&mut img);
+        Pipeline::new()
+            .push(Box::new(ConvertNegative {
+                opts,
+                analysis: None,
+            }))
+            .execute(&mut img);
         let y = 4;
-        assert!(img.data[y * w + w - 1] > 0.8, "the densest must come out white");
-        assert!(img.data[y * w + 1] < 0.05, "the least dense must come out black");
+        assert!(
+            img.data[y * w + w - 1] > 0.8,
+            "the densest must come out white"
+        );
+        assert!(
+            img.data[y * w + 1] < 0.05,
+            "the least dense must come out black"
+        );
     }
 
     #[test]
@@ -649,7 +711,10 @@ mod tests {
     #[test]
     fn compose_luts_shapes_output() {
         // generic profile slightly lightens black (0 -> 0.02)
-        let luts = compose_luts(Some(film_profile("generic").unwrap()), crate::stages::TonePreset::Soft);
+        let luts = compose_luts(
+            Some(film_profile("generic").unwrap()),
+            crate::stages::TonePreset::Soft,
+        );
         assert!(luts[0][0] > 0.02);
         assert!(luts[2][LUT_SIZE - 1] < 1.0);
     }

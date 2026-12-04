@@ -69,7 +69,9 @@ fn heal_one(img: &mut Image3, s: Spot) {
     let r = (s.r * w as f32).max(2.0);
     let cx = s.x.clamp(0.0, 1.0) * (w - 1) as f32;
     let cy = s.y.clamp(0.0, 1.0) * (h - 1) as f32;
-    let Some(dst_ring) = ring(img, cx, cy, r) else { return };
+    let Some(dst_ring) = ring(img, cx, cy, r) else {
+        return;
+    };
     let dst_mean = mean(&dst_ring);
 
     // best neighboring area: outline closest to that of the spot
@@ -78,7 +80,9 @@ fn heal_one(img: &mut Image3, s: Spot) {
         for k in 0..16 {
             let t = k as f32 / 16.0 * std::f32::consts::TAU;
             let (qx, qy) = (cx + dist * r * t.cos(), cy + dist * r * t.sin());
-            let Some(c) = ring(img, qx, qy, r) else { continue };
+            let Some(c) = ring(img, qx, qy, r) else {
+                continue;
+            };
             let score: f32 = dst_ring
                 .iter()
                 .zip(c.iter())
@@ -89,10 +93,16 @@ fn heal_one(img: &mut Image3, s: Spot) {
             }
         }
     }
-    let Some((_, qx, qy, donor_ring)) = best else { return };
+    let Some((_, qx, qy, donor_ring)) = best else {
+        return;
+    };
     let off = {
         let dm = mean(&donor_ring);
-        [dst_mean[0] - dm[0], dst_mean[1] - dm[1], dst_mean[2] - dm[2]]
+        [
+            dst_mean[0] - dm[0],
+            dst_mean[1] - dm[1],
+            dst_mean[2] - dm[2],
+        ]
     };
     let (dx, dy) = ((qx - cx).round() as i64, (qy - cy).round() as i64);
 
@@ -108,7 +118,10 @@ fn heal_one(img: &mut Image3, s: Spot) {
             if sx < 0 || sy < 0 || sx >= w || sy >= h {
                 continue;
             }
-            let (di, si) = (y as usize * w as usize + x as usize, sy as usize * w as usize + sx as usize);
+            let (di, si) = (
+                y as usize * w as usize + x as usize,
+                sy as usize * w as usize + sx as usize,
+            );
             for k in 0..3 {
                 let donor = img.data[k * n + si] + off[k];
                 let cur = img.data[k * n + di];
@@ -156,7 +169,14 @@ mod tests {
         let expected = img.data[100 * 200 + 100];
         blob(&mut img, 100, 100, 3, 1.0);
         assert!(img.data[100 * 200 + 100] > 0.95);
-        heal_spots(&mut img, &[Spot { x: 100.0 / 199.0, y: 100.0 / 199.0, r: 0.02 }]);
+        heal_spots(
+            &mut img,
+            &[Spot {
+                x: 100.0 / 199.0,
+                y: 100.0 / 199.0,
+                r: 0.02,
+            }],
+        );
         let got = img.data[100 * 200 + 100];
         assert!((got - expected).abs() < 0.03, "{got} vs {expected}");
         assert!((img.data[n + 100 * 200 + 100] - expected).abs() < 0.03);
@@ -168,10 +188,21 @@ mod tests {
         let mut img = gradient(300, 120);
         let expected: Vec<f32> = (90..=110).map(|x| img.data[60 * 300 + x]).collect();
         blob(&mut img, 100, 60, 3, 0.0);
-        heal_spots(&mut img, &[Spot { x: 100.0 / 299.0, y: 60.0 / 119.0, r: 0.012 }]);
+        heal_spots(
+            &mut img,
+            &[Spot {
+                x: 100.0 / 299.0,
+                y: 60.0 / 119.0,
+                r: 0.012,
+            }],
+        );
         for (i, x) in (90..=110).enumerate() {
             let got = img.data[60 * 300 + x];
-            assert!((got - expected[i]).abs() < 0.04, "x={x}: {got} vs {}", expected[i]);
+            assert!(
+                (got - expected[i]).abs() < 0.04,
+                "x={x}: {got} vs {}",
+                expected[i]
+            );
         }
     }
 
@@ -180,7 +211,14 @@ mod tests {
         let mut img = gradient(200, 200);
         blob(&mut img, 100, 100, 3, 1.0);
         let with_blob = img.data.clone();
-        heal_spots(&mut img, &[Spot { x: 100.0 / 199.0, y: 100.0 / 199.0, r: 0.02 }]);
+        heal_spots(
+            &mut img,
+            &[Spot {
+                x: 100.0 / 199.0,
+                y: 100.0 / 199.0,
+                r: 0.02,
+            }],
+        );
         // far from the spot (> 3 radii), nothing changed
         for y in 0..200usize {
             for x in 0..200usize {
@@ -195,7 +233,21 @@ mod tests {
     fn spots_near_the_edge_are_skipped_safely() {
         let mut img = gradient(50, 50);
         let before = img.data.clone();
-        heal_spots(&mut img, &[Spot { x: 0.0, y: 0.0, r: 0.2 }, Spot { x: 1.0, y: 1.0, r: 0.5 }]);
+        heal_spots(
+            &mut img,
+            &[
+                Spot {
+                    x: 0.0,
+                    y: 0.0,
+                    r: 0.2,
+                },
+                Spot {
+                    x: 1.0,
+                    y: 1.0,
+                    r: 0.5,
+                },
+            ],
+        );
         assert_eq!(img.data.len(), before.len()); // no panic, image of the same size
     }
 }

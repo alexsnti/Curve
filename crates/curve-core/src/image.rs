@@ -12,7 +12,11 @@ pub struct Image3 {
 
 impl Image3 {
     pub fn new(w: u32, h: u32) -> Self {
-        Image3 { w, h, data: vec![0.0; 3 * (w as usize) * (h as usize)] }
+        Image3 {
+            w,
+            h,
+            data: vec![0.0; 3 * (w as usize) * (h as usize)],
+        }
     }
 
     /// Number of pixels per plane.
@@ -23,7 +27,11 @@ impl Image3 {
     /// Immutable views of the three planes (R, G, B).
     pub fn planes(&self) -> (&[f32], &[f32], &[f32]) {
         let n = self.plane_len();
-        (&self.data[0..n], &self.data[n..2 * n], &self.data[2 * n..3 * n])
+        (
+            &self.data[0..n],
+            &self.data[n..2 * n],
+            &self.data[2 * n..3 * n],
+        )
     }
 
     /// Builds from an interleaved RGB16 buffer (RGBRGB...), values 0..=65535.
@@ -31,9 +39,15 @@ impl Image3 {
         let n = (w as usize) * (h as usize);
         assert_eq!(interleave.len(), 3 * n, "rgb16 buffer size mismatch");
         let mut img = Image3::new(w, h);
-        img.data.par_chunks_mut(n).enumerate().for_each(|(c, plane)| {
-            plane.par_iter_mut().enumerate().for_each(|(i, v)| *v = interleave[3 * i + c] as f32 / 65535.0);
-        });
+        img.data
+            .par_chunks_mut(n)
+            .enumerate()
+            .for_each(|(c, plane)| {
+                plane
+                    .par_iter_mut()
+                    .enumerate()
+                    .for_each(|(i, v)| *v = interleave[3 * i + c] as f32 / 65535.0);
+            });
         img
     }
 
