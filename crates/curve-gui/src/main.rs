@@ -6,6 +6,7 @@
     windows_subsystem = "windows"
 )]
 
+mod conv_preset;
 mod i18n;
 
 use i18n::{t, tf};
@@ -21,7 +22,7 @@ use curve_core::{
     compose_luts, film_profile, AutoTone, ColorModel, ConvertNegative, ConvertOptions,
     EncodeOutput, FilmAnalysis, FilmProfile, HueLook, HueLookStage, Image3, InversionMode,
     Linearize, PaperModel, Pipeline, PrintMeasure, PrintSettings, ToneCurveApply, TonePreset,
-    WBMode, HUE_LOOKS, LAST_ANALYSIS, PAPERS, SCANNER_PRESETS,
+    WBMode, HUE_LOOKS, LAST_ANALYSIS, SCANNER_PRESETS,
 };
 use curve_core::{
     heal_spots, identity_curve, monotone_lut, parse_preset, Retouch, RetouchApply, Spot, HSL_BANDS,
@@ -320,6 +321,7 @@ struct Settings {
     paper_name: String,
     print: PrintSettings,
     print_auto: bool,
+    print_saturation: f32,
     /// Roll reference shared by the frames printed together (None: the
     /// frame is filtered on its own midtones).
     print_reference: Option<PrintMeasure>,
@@ -337,17 +339,23 @@ impl Default for Settings {
             tone: TonePreset::Print,
             film_id: "generic",
             detect_border: true,
-            inversion: InversionMode::Linear,
+            inversion: InversionMode::Print,
             auto_tone: true,
             white_q: 0.99,
             black_q: 0.002,
             look: HueLook::default(),
             retouch: Retouch::default(),
             preset: None,
-            paper: PAPERS[0].model,
-            paper_name: PAPERS[0].id.to_string(),
+            paper: curve_core::paper(curve_core::DEFAULT_PAPER_ID)
+                .unwrap_or(&curve_core::papers()[0])
+                .model,
+            paper_name: curve_core::paper(curve_core::DEFAULT_PAPER_ID)
+                .unwrap_or(&curve_core::papers()[0])
+                .id
+                .to_string(),
             print: PrintSettings::default(),
             print_auto: true,
+            print_saturation: 1.0,
             print_reference: None,
         }
     }
@@ -377,6 +385,24 @@ struct UserPreset {
     path: PathBuf,
     retouch: Retouch,
     ignored: Vec<&'static str>,
+}
+
+/// Saved conversion preset (`conv_preset` text file).
+#[derive(Debug, Clone)]
+struct ConvPreset {
+    name: String,
+    path: PathBuf,
+    text: String,
+    /// Settings body once applied to the defaults: equal to the current
+    /// image's body when the image uses this preset unchanged.
+    body: String,
+}
+
+/// Which kind of preset the save dialog writes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PresetKind {
+    Conversion,
+    Retouch,
 }
 
 /// Geometric transform of the source image.
@@ -456,6 +482,7 @@ struct CurveApp {
     paper_name: String,
     print: PrintSettings,
     print_auto: bool,
+    print_saturation: f32,
     print_reference: Option<PrintMeasure>,
     analysis_info: String,
     crop_mode: bool,
@@ -471,6 +498,9 @@ struct CurveApp {
     tab: Tab,
     presets: Vec<UserPreset>,
     preset_notice: String,
+    conv_presets: Vec<ConvPreset>,
+    /// Open "save as preset" dialog: kind and the name being typed.
+    save_dialog: Option<(PresetKind, String)>,
     curve_channel: usize,
     hsl_band: usize,
     look: HueLook,
@@ -532,12 +562,18 @@ impl CurveApp {
             tone: TonePreset::Print,
             film_id: "generic",
             detect_border: true,
-            inversion: InversionMode::Linear,
+            inversion: InversionMode::Print,
             auto_tone: true,
-            paper: PAPERS[0].model,
-            paper_name: PAPERS[0].id.to_string(),
+            paper: curve_core::paper(curve_core::DEFAULT_PAPER_ID)
+                .unwrap_or(&curve_core::papers()[0])
+                .model,
+            paper_name: curve_core::paper(curve_core::DEFAULT_PAPER_ID)
+                .unwrap_or(&curve_core::papers()[0])
+                .id
+                .to_string(),
             print: PrintSettings::default(),
             print_auto: true,
+            print_saturation: 1.0,
             print_reference: None,
             analysis_info: String::new(),
             crop_mode: false,
@@ -555,6 +591,8 @@ impl CurveApp {
             tab: Tab::Conversion,
             presets: Vec::new(),
             preset_notice: String::new(),
+            conv_presets: Vec::new(),
+            save_dialog: None,
             curve_channel: 0,
             hsl_band: 0,
             look: HueLook::default(),
@@ -618,6 +656,7 @@ impl CurveApp {
             paper: self.paper,
             print: self.print,
             print_auto: self.print_auto,
+            print_saturation: self.print_saturation,
             print_reference: self.print_reference,
             ..Default::default()
         }
@@ -1076,8 +1115,12 @@ impl CurveApp {
     }
 
     fn open_dialog(&mut self) {
+        // Explicit extensions: a "*" filter is not a wildcard for the macOS
+        // panel, which then greys out some formats (DNG among them).
+        let mut exts: Vec<&str> = vec!["tif", "tiff", "jpg", "jpeg", "png"];
+        exts.extend(curve_io::raw::RAW_EXTENSIONS);
         if let Some(paths) = rfd::FileDialog::new()
-            .add_filter(t("All files"), &["*"])
+            .add_filter(t("Scans (TIFF, JPEG, RAW)"), &exts)
             .pick_files()
         {
             for path in paths {
@@ -1374,6 +1417,7 @@ impl CurveApp {
             paper_name: self.paper_name.clone(),
             print: self.print,
             print_auto: self.print_auto,
+            print_saturation: self.print_saturation,
             print_reference: self.print_reference,
         }
     }
@@ -1400,6 +1444,7 @@ impl CurveApp {
         self.paper_name = s.paper_name.clone();
         self.print = s.print;
         self.print_auto = s.print_auto;
+        self.print_saturation = s.print_saturation;
         self.print_reference = s.print_reference;
         self.dirty = true;
     }
@@ -1731,7 +1776,7 @@ impl CurveApp {
                             self.generate_jpg();
                         }
                     }
-                    if ui.button(t("Presets…")).on_hover_text(t("Add or remove retouching presets")).clicked() {
+                    if ui.button(t("Presets…")).on_hover_text(t("Add or remove presets")).clicked() {
                         self.show_presets = !self.show_presets;
                     }
                     // interface language
@@ -1791,6 +1836,7 @@ impl CurveApp {
         }
         let mut open = true;
         let mut remove = None;
+        let mut remove_conv = None;
         let mut import = false;
         egui::Window::new(t("Presets"))
             .open(&mut open)
@@ -1800,6 +1846,7 @@ impl CurveApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.set_width(380.0);
+                ui.label(egui::RichText::new(t("Retouch presets")).strong());
                 if ui.button(t("Add presets (.xmp, .lrtemplate)…")).clicked() {
                     import = true;
                 }
@@ -1839,6 +1886,23 @@ impl CurveApp {
                             ui.separator();
                         }
                     });
+                if !self.conv_presets.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(t("Conversion presets")).strong());
+                    for (i, p) in self.conv_presets.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(p.name.as_str());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button(t("Remove")).clicked() {
+                                        remove_conv = Some(i);
+                                    }
+                                },
+                            );
+                        });
+                    }
+                }
                 if !self.preset_notice.is_empty() {
                     ui.label(
                         egui::RichText::new(&self.preset_notice)
@@ -1847,7 +1911,7 @@ impl CurveApp {
                     );
                 }
                 ui.label(
-                    egui::RichText::new(t("You then pick the preset in the Retouch tab."))
+                    egui::RichText::new(t("You then pick a retouch preset in the Retouch tab, a conversion preset in the Conversion tab."))
                         .small()
                         .color(MUTED),
                 );
@@ -1873,8 +1937,156 @@ impl CurveApp {
                 }
             }
         }
+        if let Some(i) = remove_conv {
+            let p = self.conv_presets.remove(i);
+            if let Some(dir) = conv_presets_dir() {
+                remove_owned_file(&p.path, &dir);
+            }
+        }
         if !open {
             self.show_presets = false;
+        }
+    }
+
+    /// Saves the current conversion or retouch settings as a preset under
+    /// `name` (a preset of the same kind and name is replaced), then
+    /// selects it for the current image.
+    fn save_preset(&mut self, kind: PresetKind, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(t("Give the preset a name.").into());
+        }
+        let (dir, ext) = match kind {
+            PresetKind::Conversion => (conv_presets_dir(), conv_preset::EXTENSION),
+            PresetKind::Retouch => (presets_dir(), "xmp"),
+        };
+        let dir = dir.ok_or_else(|| t("No folder to save presets in.").to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        // a preset of the same name is replaced: its file goes first
+        match kind {
+            PresetKind::Conversion => {
+                for p in self.conv_presets.iter().filter(|p| p.name == name) {
+                    remove_owned_file(&p.path, &dir);
+                }
+                self.conv_presets.retain(|p| p.name != name);
+            }
+            PresetKind::Retouch => {
+                for p in self.presets.iter().filter(|p| p.name == name) {
+                    remove_owned_preset_file(&p.path);
+                }
+                self.presets.retain(|p| p.name != name);
+            }
+        }
+        let file = format!("{}.{ext}", file_stem_for(name));
+        let path = unique_preset_path(&dir, std::ffi::OsStr::new(&file), std::path::Path::new(""));
+        let text = match kind {
+            PresetKind::Conversion => conv_preset::to_text(name, &self.settings()),
+            PresetKind::Retouch => curve_core::preset_to_xmp(&self.retouch, name),
+        };
+        std::fs::write(&path, &text).map_err(|e| e.to_string())?;
+        match kind {
+            PresetKind::Conversion => {
+                let p = read_conv_preset(&path).map_err(|e| t(&e).to_string())?;
+                self.conv_presets.push(p);
+                self.conv_presets
+                    .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            }
+            PresetKind::Retouch => {
+                let p = read_preset_file(&path).map_err(|e| t(&e).to_string())?;
+                self.preset_sel = Some(p.name.clone());
+                self.presets.push(p);
+                self.presets
+                    .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            }
+        }
+        self.status = tf("Preset “{0}” saved.", &[name.to_string()]);
+        Ok(())
+    }
+
+    /// Applies a conversion preset to the current image (crop, spots and
+    /// retouching are kept).
+    fn apply_conv_preset(&mut self, i: usize) {
+        let Some(p) = self.conv_presets.get(i) else {
+            return;
+        };
+        match conv_preset::parse(&p.text, &self.settings()) {
+            Ok((_, s)) => self.apply_settings(&s),
+            Err(e) => self.status = t(&e).to_string(),
+        }
+    }
+
+    /// Name of the conversion preset the current image uses unchanged.
+    fn current_conv_preset(&self) -> Option<usize> {
+        let body = conv_preset::body(&self.settings());
+        self.conv_presets.iter().position(|p| p.body == body)
+    }
+
+    /// "Save as preset" dialog: a name, then Save.
+    fn save_preset_window(&mut self, ctx: &egui::Context) {
+        let Some((kind, mut name)) = self.save_dialog.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        let title = match kind {
+            PresetKind::Conversion => t("Save conversion preset"),
+            PresetKind::Retouch => t("Save retouch preset"),
+        };
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_width(340.0);
+                ui.label(
+                    egui::RichText::new(match kind {
+                        PresetKind::Conversion => t("Saves film type, rendering, paper and print settings, tone and look. Not the crop nor the retouching."),
+                        PresetKind::Retouch => t("Saves every setting of the Retouch tab. Not the healed spots."),
+                    })
+                    .small()
+                    .color(MUTED),
+                );
+                ui.add_space(6.0);
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut name)
+                        .hint_text(t("Preset name"))
+                        .desired_width(f32::INFINITY),
+                );
+                edit.request_focus();
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let exists = match kind {
+                    PresetKind::Conversion => self.conv_presets.iter().any(|p| p.name == name.trim()),
+                    PresetKind::Retouch => self.presets.iter().any(|p| p.name == name.trim()),
+                };
+                if exists {
+                    ui.label(
+                        egui::RichText::new(t("A preset with this name will be replaced."))
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let ok = !name.trim().is_empty();
+                    if ui.add_enabled(ok, egui::Button::new(t("Save"))).clicked() || (enter && ok) {
+                        save = true;
+                    }
+                    if ui.button(t("Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if save {
+            if let Err(e) = self.save_preset(kind, &name) {
+                self.status = tf("Cannot save the preset: {0}", &[e]);
+            }
+        } else if open && !cancel {
+            self.save_dialog = Some((kind, name));
         }
     }
 
@@ -2010,23 +2222,26 @@ impl CurveApp {
     fn print_section(&mut self, ui: &mut egui::Ui) {
         section(ui, "Print", true, |ui| {
             // paper: built-in papers, plus the loaded file if any
-            let mut names: Vec<(usize, String)> = PAPERS
+            let papers = curve_core::papers();
+            let mut names: Vec<(usize, String)> = papers
                 .iter()
                 .enumerate()
                 .map(|(i, p)| (i, p.display.to_string()))
                 .collect();
-            let file = !PAPERS.iter().any(|p| p.id == self.paper_name);
+            let file = !papers.iter().any(|p| p.id == self.paper_name);
             if file {
-                names.push((PAPERS.len(), self.paper_name.clone()));
+                names.push((papers.len(), self.paper_name.clone()));
             }
-            let mut sel = PAPERS
+            let mut sel = papers
                 .iter()
                 .position(|p| p.id == self.paper_name)
-                .unwrap_or(PAPERS.len());
+                .unwrap_or(papers.len());
             let before = sel;
             let choices: Vec<(usize, &str)> = names.iter().map(|(i, n)| (*i, n.as_str())).collect();
             row(ui, "Paper", |ui| {
-                combo(ui, "paper", &mut sel, &choices);
+                // room for the "Load…" button on the same line
+                let reserve = button_width(ui, t("Load…"));
+                combo_reserving(ui, "paper", &mut sel, &choices, reserve);
                 if ui
                     .small_button(t("Load…"))
                     .on_hover_text(t(
@@ -2037,59 +2252,61 @@ impl CurveApp {
                     self.load_paper_file();
                 }
             });
-            if sel != before && sel < PAPERS.len() {
-                self.paper = PAPERS[sel].model;
-                self.paper_name = PAPERS[sel].id.to_string();
+            if sel != before && sel < papers.len() {
+                self.paper = papers[sel].model;
+                self.paper_name = papers[sel].id.to_string();
+            }
+            // attribution of the paper data (CC BY-SA requires it)
+            if let Some(credit) = papers.get(sel).and_then(|p| p.credit) {
+                ui.add(egui::Label::new(egui::RichText::new(credit).small().color(MUTED)).wrap());
             }
 
-            // exposure in stops (stored as log10 exposure)
-            let mut stops = self.print.exposure / std::f32::consts::LOG10_2;
-            if nlp_slider(ui, "Paper exposure", &mut stops, -2.0..=2.0, 0.0, 2, false)
+            // brightness in stops: the opposite of the enlarger exposure
+            // (stored as log10 exposure; more exposure = darker print)
+            let mut stops = -self.print.exposure / std::f32::consts::LOG10_2;
+            if nlp_slider(ui, "Brightness", &mut stops, -2.0..=2.0, 0.0, 2, false)
                 .on_hover_text(t(
-                    "Enlarger exposure in stops: more exposure gives a darker print",
+                    "Lighter or darker print, in stops (the enlarger exposure, reversed)",
                 ))
                 .changed()
             {
-                self.print.exposure = stops * std::f32::consts::LOG10_2;
+                self.print.exposure = -stops * std::f32::consts::LOG10_2;
             }
             nlp_slider(
                 ui,
-                "Paper grade",
+                "Contrast",
                 &mut self.print.grade,
                 0.5..=2.0,
                 1.0,
                 2,
                 false,
             )
-            .on_hover_text(t("Paper contrast: above 1 is harder, below 1 softer"));
-            // subtractive filtration in density: a filter removes light from its layer
-            let filter = |ui: &mut egui::Ui, label: &str, hint: &str, light: &mut f32| {
-                let mut f = -*light;
-                if nlp_slider(ui, label, &mut f, -0.5..=0.5, 0.0, 2, false)
-                    .on_hover_text(t(hint))
-                    .changed()
-                {
-                    *light = -f;
-                }
+            .on_hover_text(t("Paper contrast (grade): above 1 harder, below 1 softer"));
+            // color axes, named by their effect on the print. A layer's light
+            // makes its dye: more blue light = more yellow dye, etc. (the
+            // enlarger filter of that color is the opposite)
+            let axis = |ui: &mut egui::Ui, label: &str, hint: &str, light: &mut f32| {
+                nlp_slider(ui, label, light, -0.5..=0.5, 0.0, 2, false)
+                    .on_hover_text(t(hint));
             };
-            filter(
+            axis(
                 ui,
-                "Yellow filter",
-                "Enlarger filtration in density (0.10 = 10 CC): more yellow makes the print bluer",
+                "Blue ↔ Yellow",
+                "Print color: toward blue or yellow (the enlarger's yellow filter, reversed; 0.10 = 10 CC)",
                 &mut self.print.light[2],
             );
-            filter(
+            axis(
                 ui,
-                "Magenta filter",
-                "Enlarger filtration in density (0.10 = 10 CC): more magenta makes the print greener",
+                "Green ↔ Magenta",
+                "Print color: toward green or magenta (the enlarger's magenta filter, reversed; 0.10 = 10 CC)",
                 &mut self.print.light[1],
             );
             row(ui, "Roll", |ui| {
                 if self.print_reference.is_none() {
                     if ui
-                        .small_button(t("Print the whole roll alike"))
+                        .small_button(t("Same balance for the whole roll"))
                         .on_hover_text(t(
-                            "One filtration for every open frame, set on the roll's median midtones, as a lab prints a roll; each frame keeps its sliders as corrections",
+                            "One color balance for every open frame, set on the roll's median midtones, as a lab prints a roll; each frame keeps its sliders as corrections",
                         ))
                         .clicked()
                     {
@@ -2097,13 +2314,13 @@ impl CurveApp {
                     }
                 } else {
                     ui.label(
-                        egui::RichText::new(t("shared filtration"))
+                        egui::RichText::new(t("shared balance"))
                             .small()
                             .color(MUTED),
                     );
                     if ui
                         .small_button(t("This frame alone"))
-                        .on_hover_text(t("Filter this frame on its own midtones again"))
+                        .on_hover_text(t("Balance this frame on its own midtones again"))
                         .clicked()
                     {
                         self.print_reference = None;
@@ -2111,16 +2328,28 @@ impl CurveApp {
                 }
             });
             ui.collapsing(t("Advanced"), |ui| {
-                filter(
+                axis(
                     ui,
-                    "Cyan filter",
-                    "Usually left at 0 in a lab; more cyan makes the print redder",
+                    "Red ↔ Cyan",
+                    "Print color: toward red or cyan (the enlarger's cyan filter, reversed; usually left at 0 in a lab)",
                     &mut self.print.light[0],
                 );
-                row(ui, "Auto filtration", |ui| {
+                nlp_slider(
+                    ui,
+                    "Dye correction",
+                    &mut self.print_saturation,
+                    0.0..=2.0,
+                    1.0,
+                    2,
+                    false,
+                )
+                .on_hover_text(t(
+                    "Offsets the paper's dye crosstalk, as a real negative does: 0 is the raw paper (muted colors), 1 nominal",
+                ));
+                row(ui, "Auto balance", |ui| {
                     ui.checkbox(&mut self.print_auto, t("neutral midtones"))
                         .on_hover_text(t(
-                            "Sets exposure and filtration so the midtones print as a neutral 18 % gray; the sliders then correct it",
+                            "Sets brightness and color so the midtones print as a neutral 18 % gray; the sliders then correct it",
                         ));
                 });
             });
@@ -2166,6 +2395,7 @@ impl CurveApp {
             s.paper_name = current.paper_name.clone();
             s.print = current.print;
             s.print_auto = true;
+            s.print_saturation = current.print_saturation;
             s.print_reference = Some(reference);
         }
         if let Some(d) = self.docs.get(self.current) {
@@ -2211,6 +2441,43 @@ impl CurveApp {
     }
 
     fn conversion_sections(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Preset", true, |ui| {
+            let current = self.current_conv_preset();
+            let label = match current {
+                Some(i) => self.conv_presets[i].name.clone(),
+                None => t("None").to_string(),
+            };
+            let mut choice = None;
+            let mut save = false;
+            row(ui, "Preset", |ui| {
+                let reserve = button_width(ui, t("Save…"));
+                egui::ComboBox::from_id_salt("conversion_preset")
+                    .width((ui.available_width() - 8.0 - reserve).max(80.0))
+                    .truncate()
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        if self.conv_presets.is_empty() {
+                            ui.label(egui::RichText::new(t("No conversion preset yet.")).color(MUTED));
+                        }
+                        for (i, p) in self.conv_presets.iter().enumerate() {
+                            if ui.selectable_label(current == Some(i), p.name.as_str()).clicked() {
+                                choice = Some(i);
+                            }
+                        }
+                    });
+                save = ui
+                    .small_button(t("Save…"))
+                    .on_hover_text(t("Save the current conversion settings as a preset"))
+                    .clicked();
+            });
+            if let Some(i) = choice {
+                self.apply_conv_preset(i);
+            }
+            if save {
+                let name = current.map(|i| self.conv_presets[i].name.clone()).unwrap_or_default();
+                self.save_dialog = Some((PresetKind::Conversion, name));
+            }
+        });
         section(ui, "Film", true, |ui| {
             row(ui, "Film type", |ui| {
                 segmented(
@@ -2269,9 +2536,8 @@ impl CurveApp {
                     ui,
                     &mut self.inversion,
                     &[
-                        (InversionMode::Linear, "Tone curve"),
-                        (InversionMode::Density, "Density"),
                         (InversionMode::Print, "Print"),
+                        (InversionMode::Linear, "Tone curve"),
                     ],
                 );
             });
@@ -2283,40 +2549,49 @@ impl CurveApp {
         }
 
         section(ui, "Color", true, |ui| {
-            nlp_slider(
-                ui,
-                "Saturation",
-                &mut self.color_sep,
-                1.0..=2.5,
-                1.1,
-                2,
-                false,
-            )
-            .on_hover_text(t("Strength of the colors recovered from the negative"));
-            nlp_slider(
-                ui,
-                "Temperature",
-                &mut self.look.warmth,
-                -1.0..=1.0,
-                0.0,
-                2,
-                false,
-            )
-            .on_hover_text(t(
-                "Warm or cool the whole image: negative is cooler, positive warmer",
-            ));
-            nlp_slider(
-                ui,
-                "Green-magenta",
-                &mut self.look.magenta,
-                -1.0..=1.0,
-                0.0,
-                2,
-                false,
-            )
-            .on_hover_text(t(
-                "Shifts the image toward green (negative) or magenta (positive)",
-            ));
+            // the separation acts on the negative's densities: print rendering only
+            if print {
+                nlp_slider(
+                    ui,
+                    "Saturation",
+                    &mut self.color_sep,
+                    1.0..=2.5,
+                    1.1,
+                    2,
+                    false,
+                )
+                .on_hover_text(t("Strength of the colors recovered from the negative"));
+            }
+            // in Print the paper's color axes do this job: these stay hidden,
+            // unless already set (so a value carried over can be reset)
+            if !print || self.look.warmth != 0.0 {
+                nlp_slider(
+                    ui,
+                    "Temperature",
+                    &mut self.look.warmth,
+                    -1.0..=1.0,
+                    0.0,
+                    2,
+                    false,
+                )
+                .on_hover_text(t(
+                    "Warm or cool the whole image: negative is cooler, positive warmer",
+                ));
+            }
+            if !print || self.look.magenta != 0.0 {
+                nlp_slider(
+                    ui,
+                    "Green-magenta",
+                    &mut self.look.magenta,
+                    -1.0..=1.0,
+                    0.0,
+                    2,
+                    false,
+                )
+                .on_hover_text(t(
+                    "Shifts the image toward green (negative) or magenta (positive)",
+                ));
+            }
             if !print {
                 row(ui, "White balance", |ui| {
                     combo(
@@ -2572,9 +2847,12 @@ impl CurveApp {
                 None => t("None").to_string(),
             };
             let mut choice: Option<Option<String>> = None;
+            let mut save = false;
             row(ui, "Preset", |ui| {
+                let reserve = button_width(ui, t("Save…"));
                 egui::ComboBox::from_id_salt("retouch_preset")
-                    .width((ui.available_width() - 8.0).max(80.0))
+                    .width((ui.available_width() - 8.0 - reserve).max(80.0))
+                    .truncate()
                     .selected_text(label)
                     .show_ui(ui, |ui| {
                         if ui.selectable_label(current.is_none(), t("None")).clicked() {
@@ -2592,9 +2870,16 @@ impl CurveApp {
                             }
                         }
                     });
+                save = ui
+                    .small_button(t("Save…"))
+                    .on_hover_text(t("Save the current retouching as a preset"))
+                    .clicked();
             });
             if let Some(c) = choice {
                 self.select_preset(c);
+            }
+            if save {
+                self.save_dialog = Some((PresetKind::Retouch, current.clone().unwrap_or_default()));
             }
             if self.presets.is_empty() {
                 ui.horizontal(|ui| {
@@ -3068,6 +3353,28 @@ impl CurveApp {
         }
     }
 
+    /// Quarter-turn buttons for the crop and suggestion bars: the image can
+    /// be turned upright while framing it; the frame follows the image.
+    fn rotate_buttons(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new(t("Rotate")).color(MUTED));
+        for (icon, label, hover, turn) in [
+            ("↺", "Left", "Rotate 90° left", Transform::RotateLeft),
+            ("↻", "Right", "Rotate 90° right", Transform::RotateRight),
+        ] {
+            let text = egui::RichText::new(format!("{icon}  {}", t(label))).color(TEXT);
+            if ui
+                .add_enabled(!self.busy, egui::Button::new(text).fill(CONTROL))
+                .on_hover_text(t(hover))
+                .clicked()
+            {
+                self.transform_full(turn);
+            }
+        }
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+    }
+
     /// Toolbar under the image: rotation, mirror, crop.
     fn tools_bar(&mut self, ctx: &egui::Context) {
         let frame = egui::Frame::none()
@@ -3079,7 +3386,8 @@ impl CurveApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let loaded = self.full.is_some();
-                    let can_edit = loaded && !self.busy && !self.crop_mode && !self.spot_mode;
+                    // rotating while drawing the crop is allowed: the frame follows
+                    let can_edit = loaded && !self.busy && !self.spot_mode;
                     if ui
                         .add_enabled(can_edit, egui::Button::new(t("↺")))
                         .on_hover_text(t("Rotate 90° left"))
@@ -3273,7 +3581,19 @@ impl CurveApp {
             if tsz.x <= 0.0 || tsz.y <= 0.0 {
                 return;
             }
-            let fit = fit_rect(area, tsz, 28.0);
+            // the crop and suggestion bars sit under the photo, not over it:
+            // their strip is kept out of the area the image is fitted in
+            let bar_shown = self.crop_mode || (self.suggestion.is_some() && self.crop.is_none());
+            let mut fit_area = area;
+            if bar_shown {
+                fit_area.max.y -= BAR_STRIP;
+            }
+            let fit = fit_rect(fit_area, tsz, 28.0);
+            // top center of the bar: just under the (unzoomed) photo
+            let bar_pos = egui::pos2(
+                fit.center().x,
+                (fit.bottom() + 12.0).min(area.bottom() - BAR_STRIP + 4.0),
+            );
             let resp = ui.allocate_rect(area, egui::Sense::click_and_drag());
             let rect = self.view_transform(ctx, &resp, fit, !self.crop_mode);
             let painter = painter.with_clip_rect(area);
@@ -3376,7 +3696,8 @@ impl CurveApp {
             // action bar for crop mode
             if self.crop_mode {
                 egui::Area::new(egui::Id::new("crop-bar"))
-                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -18.0))
+                    .pivot(egui::Align2::CENTER_TOP)
+                    .fixed_pos(bar_pos)
                     .order(egui::Order::Foreground)
                     .show(ui.ctx(), |ui| {
                         egui::Frame::none()
@@ -3386,6 +3707,7 @@ impl CurveApp {
                             .inner_margin(egui::Margin::symmetric(14.0, 10.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
+                                    self.rotate_buttons(ui);
                                     let hint = if self.crop.is_some() {
                                         if self.crop_suggested { t("Suggested frame: adjust it with the handles, then Apply.") } else { t("Drag the handles to adjust, the frame to move it.") }
                                     } else {
@@ -3419,7 +3741,8 @@ impl CurveApp {
                 let pts = [sel.left_top(), sel.right_top(), sel.right_bottom(), sel.left_bottom(), sel.left_top()];
                 painter.extend(egui::Shape::dashed_line(&pts, stroke, 7.0, 5.0));
                 egui::Area::new(egui::Id::new("suggest-bar"))
-                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -18.0))
+                    .pivot(egui::Align2::CENTER_TOP)
+                    .fixed_pos(bar_pos)
                     .order(egui::Order::Foreground)
                     .show(ui.ctx(), |ui| {
                         egui::Frame::none()
@@ -3428,6 +3751,7 @@ impl CurveApp {
                             .inner_margin(egui::Margin::symmetric(14.0, 10.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
+                                    self.rotate_buttons(ui);
                                     ui.label(egui::RichText::new(t("Suggested crop for this image")).color(TEXT));
                                     ui.add_space(8.0);
                                     if ui.button(t("Ignore")).clicked() {
@@ -3543,6 +3867,10 @@ const MUTED: egui::Color32 = egui::Color32::from_rgb(138, 138, 144);
 const TEXT: egui::Color32 = egui::Color32::from_rgb(214, 214, 217);
 
 fn apply_theme(ctx: &egui::Context) {
+    // Curve is dark whatever the system theme: set_visuals / style_mut only
+    // change the current theme, so a Mac in light mode would otherwise get
+    // egui's light style (white buttons)
+    ctx.set_theme(egui::Theme::Dark);
     let mut v = egui::Visuals::dark();
     v.panel_fill = SURFACE;
     v.window_fill = SURFACE;
@@ -3686,13 +4014,26 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(
 }
 
 fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
+    combo_reserving(ui, id, value, options, 0.0);
+}
+
+/// Combo box filling the row but leaving `reserve` points on its right (for
+/// a button that follows it); a long selected label is truncated.
+fn combo_reserving<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    id: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+    reserve: f32,
+) {
     let current = options
         .iter()
         .find(|(v, _)| *v == *value)
         .map(|(_, l)| t(*l))
         .unwrap_or("");
     egui::ComboBox::from_id_salt(id)
-        .width((ui.available_width() - 8.0).max(80.0))
+        .width((ui.available_width() - 8.0 - reserve).max(80.0))
+        .truncate()
         .selected_text(current)
         .show_ui(ui, |ui| {
             for (v, label) in options {
@@ -4007,6 +4348,80 @@ fn migrate_old_presets() {
     }
 }
 
+/// Width a button with this label takes, spacing included: room to keep
+/// on a row for it.
+fn button_width(ui: &egui::Ui, label: &str) -> f32 {
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(
+            label.to_string(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x
+    });
+    text_w + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+}
+
+/// Folder of the saved conversion presets.
+fn conv_presets_dir() -> Option<PathBuf> {
+    presets_dir().and_then(|p| p.parent().map(|b| b.join("conversion-presets")))
+}
+
+/// File name for a preset: its name with the characters file systems
+/// refuse replaced (the name itself is stored inside the file).
+fn file_stem_for(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    let s = s.trim().trim_matches('.').to_string();
+    if s.is_empty() {
+        "preset".into()
+    } else {
+        s.chars().take(80).collect()
+    }
+}
+
+/// Deletes a file only if it is directly inside `dir`.
+fn remove_owned_file(path: &std::path::Path, dir: &std::path::Path) {
+    if path.parent() == Some(dir) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn read_conv_preset(path: &std::path::Path) -> Result<ConvPreset, String> {
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if size > conv_preset::MAX_BYTES {
+        return Err("File too large to be a conversion preset.".into());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let (name, s) = conv_preset::parse(&text, &Settings::default())?;
+    Ok(ConvPreset {
+        name,
+        path: path.to_path_buf(),
+        body: conv_preset::body(&s),
+        text,
+    })
+}
+
+fn load_conv_presets() -> Vec<ConvPreset> {
+    let Some(dir) = conv_presets_dir() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<ConvPreset> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(conv_preset::EXTENSION))
+        .filter_map(|p| read_conv_preset(&p).ok())
+        .collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
 fn presets_dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -4164,6 +4579,9 @@ fn curve_plot(ui: &mut egui::Ui, luts: &[Vec<f32>; 3]) {
 }
 
 /// Rectangle of the image fitted to an area, with margin.
+/// Height kept under the photo for the crop and suggestion bars.
+const BAR_STRIP: f32 = 56.0;
+
 fn fit_rect(area: egui::Rect, tsz: egui::Vec2, margin: f32) -> egui::Rect {
     let avail = area.size() - egui::vec2(2.0 * margin, 2.0 * margin);
     let scale = (avail.x / tsz.x.max(1.0)).min(avail.y / tsz.y.max(1.0));
@@ -4332,6 +4750,7 @@ impl eframe::App for CurveApp {
         self.tools_bar(ctx);
         self.center_panel(ctx);
         self.presets_window(ctx);
+        self.save_preset_window(ctx);
 
         if self.thumb_dirty {
             self.thumb_dirty = false;
@@ -4570,6 +4989,7 @@ fn main() -> Result<(), eframe::Error> {
             migrate_old_presets();
             let mut app = CurveApp::new();
             app.presets = load_presets();
+            app.conv_presets = load_conv_presets();
             // files passed as arguments ("Open with")
             for arg in std::env::args().skip(1) {
                 app.open_path(PathBuf::from(arg));

@@ -42,6 +42,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "..\target\release\curve-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\curve.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+; built-in paper data derived from spektrafilm (CC BY-SA 4.0): license and changes
+Source: "..\crates\curve-core\papers\SPEKTRAFILM_LICENSE.txt"; DestDir: "{app}\papers"; Flags: ignoreversion
+Source: "..\crates\curve-core\papers\CHANGELOG.txt"; DestDir: "{app}\papers"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Curve"; Filename: "{app}\curve-gui.exe"

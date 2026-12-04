@@ -146,27 +146,6 @@ fn density_to_scene_with(x: f32, log_range: f32, floor: f32) -> f32 {
     ((10f32.powf(log_range * (x - 1.0)) - floor) / (1.0 - floor)).clamp(0.0, 1.0)
 }
 
-/// Input: normalized log-exposures x per channel. Pushes each channel away from
-/// the mean of the three (color separation in the density domain, which
-/// cancels the dye crosstalk; a gray, equal x, is unchanged), then
-/// converts to linear scene light.
-fn separate_and_expose(img: &mut Image3, separation: f32, log_range: f32) {
-    let n = img.plane_len();
-    let (rp, rest) = img.data.split_at_mut(n);
-    let (gp, bp) = rest.split_at_mut(n);
-    let floor = 10f32.powf(-log_range);
-    rp.par_iter_mut()
-        .zip(gp.par_iter_mut())
-        .zip(bp.par_iter_mut())
-        .for_each(|((r, g), b)| {
-            let m = (*r + *g + *b) / 3.0;
-            for v in [r, g, b] {
-                let x = (m + separation * (*v - m)).clamp(0.0, 1.0);
-                *v = density_to_scene_with(x, log_range, floor);
-            }
-        });
-}
-
 fn negative_convert(img: &mut Image3, opts: &ConvertOptions, analysis: Option<&FilmAnalysis>) {
     let a = match analysis {
         Some(a) => a.clone(),
@@ -192,57 +171,28 @@ fn negative_convert(img: &mut Image3, opts: &ConvertOptions, analysis: Option<&F
         return; // the filtration is the white balance
     }
 
-    // per-channel inversion (parallel)
-    let ([dr0, dg0, db0], [dr1, dg1, db1]) = (a.d_min, a.d_max);
+    // per-channel linear inversion (parallel): linear in the ENCODED
+    // domain (γ 2.2, the domain of Lightroom's tone curves), film base ->
+    // encoded 1.0, black -> 0.0
     let ([br0, bg0, bb0], [bk0, bk1, bk2]) = (a.base_val, a.black_val);
     img.data
         .par_chunks_mut(n)
         .enumerate()
         .for_each(|(c, plane)| {
-            let (dmin, dmax) = match c {
-                0 => (dr0, dr1),
-                1 => (dg0, dg1),
-                _ => (db0, db1),
-            };
             let (base_v, black_v) = match c {
                 0 => (br0, bk0),
                 1 => (bg0, bk1),
                 _ => (bb0, bk2),
             };
-            match opts.inversion {
-                InversionMode::Density => {
-                    // x = normalized log-exposure of the channel (0 = film base = scene
-                    // black, 1 = densest area = scene white).
-                    // Normalizing each channel on its own density range
-                    // corrects the different gammas of the layers. Since film is
-                    // linear in log(exposure), the scene light is
-                    // the exponential of x (next pass, after separation).
-                    let inv = 1.0 / (dmax - dmin);
-                    plane.par_iter_mut().for_each(|v| {
-                        let d = -v.clamp(1e-6, 1.0).log10();
-                        *v = ((d - dmin) * inv).clamp(0.0, 1.0);
-                    });
-                }
-                InversionMode::Linear => {
-                    // NLP / LR curves approach: the inversion is linear in
-                    // the ENCODED domain (γ 2.2, the domain of Lightroom's tone
-                    // curves), film base -> encoded 1.0, black -> 0.0
-                    let base_u = base_v.powf(1.0 / 2.2);
-                    let black_u = black_v.powf(1.0 / 2.2);
-                    let inv_span = 1.0 / (base_u - black_u).max(1e-4);
-                    plane.par_iter_mut().for_each(|v| {
-                        let u = v.clamp(0.0, 1.0).powf(1.0 / 2.2);
-                        let x = ((base_u - u) * inv_span).clamp(0.0, 1.0);
-                        *v = x.powf(2.2);
-                    });
-                }
-                InversionMode::Print => unreachable!("handled by print_negative"),
-            }
+            let base_u = base_v.powf(1.0 / 2.2);
+            let black_u = black_v.powf(1.0 / 2.2);
+            let inv_span = 1.0 / (base_u - black_u).max(1e-4);
+            plane.par_iter_mut().for_each(|v| {
+                let u = v.clamp(0.0, 1.0).powf(1.0 / 2.2);
+                let x = ((base_u - u) * inv_span).clamp(0.0, 1.0);
+                *v = x.powf(2.2);
+            });
         });
-
-    if opts.inversion == InversionMode::Density {
-        separate_and_expose(img, opts.color_separation, log_range);
-    }
 
     match opts.wb {
         WBMode::None => {}
@@ -266,7 +216,14 @@ fn print_unmix(opts: &ConvertOptions, bal: [f32; 3]) -> [[f32; 3]; 3] {
             *v = (if i == j { s + off } else { off }) * bal[j];
         }
     }
-    let u = &opts.print.neg_unmix;
+    let comp = crate::print::dye_compensation(&opts.paper, opts.print_saturation);
+    let user = &opts.print.neg_unmix;
+    let mut u = [[0f32; 3]; 3];
+    for (i, row) in u.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = (0..3).map(|k| comp[i][k] * user[k][j]).sum();
+        }
+    }
     let mut m = [[0f32; 3]; 3];
     for (i, row) in m.iter_mut().enumerate() {
         for (j, v) in row.iter_mut().enumerate() {
@@ -684,79 +641,11 @@ mod tests {
         img
     }
 
-    #[test]
-    fn roundtrip_physical_negative() {
-        let (w, h, base_rows) = (32usize, 32usize, 2usize);
-        let s_lo = 1.0 / 128.0; // 7 EV of scene
-        let mut img = physical_negative(w, h, base_rows, s_lo);
-        let opts = ConvertOptions {
-            detect_border: false,
-            auto_tone: false,
-            inversion: InversionMode::Density,
-            ..Default::default()
-        };
-        Pipeline::new()
-            .push(Box::new(ConvertNegative {
-                opts,
-                analysis: None,
-            }))
-            .execute(&mut img);
-
-        let n = img.plane_len();
-        let mut err = 0f64;
-        let mut count = 0usize;
-        for y in base_rows..h {
-            for x in 0..w {
-                let t = (x + y - base_rows) as f32 / ((w - 1 + h - 1 - base_rows) as f32);
-                let s = s_lo * (1.0 / s_lo).powf(t);
-                let expected = (s - s_lo) / (1.0 - s_lo);
-                for c in 0..3 {
-                    err += (img.data[c * n + y * w + x] - expected).abs() as f64;
-                    count += 1;
-                }
-            }
-        }
-        err /= count as f64;
-        assert!(err < 0.01, "mean roundtrip error too large: {err}");
-    }
-
-    /// A brighter scene must come out brighter, and a gray must stay gray
-    /// despite different layer gammas.
-    #[test]
-    fn inversion_is_increasing_and_neutral() {
-        let (w, h, base_rows) = (64usize, 8usize, 1usize);
-        let mut img = physical_negative(w, h, base_rows, 1.0 / 128.0);
-        let opts = ConvertOptions {
-            detect_border: false,
-            auto_tone: false,
-            inversion: InversionMode::Density,
-            ..Default::default()
-        };
-        Pipeline::new()
-            .push(Box::new(ConvertNegative {
-                opts,
-                analysis: None,
-            }))
-            .execute(&mut img);
-        let n = img.plane_len();
-        let y = 4;
-        for x in 1..w {
-            let i = y * w + x;
-            assert!(
-                img.data[n + i] >= img.data[n + i - 1],
-                "not increasing at x={x}"
-            );
-            let (r, g, b) = (img.data[i], img.data[n + i], img.data[2 * n + i]);
-            assert!(
-                (r - g).abs() < 0.01 && (b - g).abs() < 0.01,
-                "color cast at x={x}: {r} {g} {b}"
-            );
-        }
-    }
-
     /// Print rendering of a gray scene shot on a film with unbalanced layer
     /// gammas: increasing, neutral (layer balance + auto filtration), and
-    /// covering the paper range from near black to near white.
+    /// covering the paper range from near black to near white. Uses the
+    /// synthetic test paper, neutral by construction down to D-max (real
+    /// papers are checked over the midtones in `print`).
     #[test]
     fn print_mode_gray_scene_is_neutral() {
         let (w, h, base_rows) = (128usize, 8usize, 1usize);
@@ -765,6 +654,7 @@ mod tests {
             detect_border: false,
             inversion: InversionMode::Print,
             color_separation: 1.0,
+            paper: crate::print::TEST_PAPER,
             ..Default::default()
         };
         assert!(opts.renders_print());
@@ -789,6 +679,76 @@ mod tests {
         let (lo, hi) = (img.data[n + y * w + 1], img.data[n + y * w + w - 1]);
         assert!(lo < 0.05, "shadows not dark enough: {lo}");
         assert!(hi > 0.6, "highlights not bright enough: {hi}");
+    }
+
+    /// Print saturation: offsetting the paper's dye crosstalk makes a
+    /// colored patch more saturated, keeps a gray ramp neutral, and 0 gives
+    /// the raw paper.
+    #[test]
+    fn print_saturation_restores_color_and_keeps_gray() {
+        let (w, base, n_ramp) = (120usize, 12usize, 100usize);
+        let d_min = [0.25f32, 0.65, 0.90];
+        let gamma = [0.68f32, 0.60, 0.52];
+        let mut img = Image3::new(w as u32, 1);
+        for x in 0..w {
+            // film base, gray ramp, then a red-orange patch
+            let log_h = if x < base {
+                [0.0; 3]
+            } else if x < base + n_ramp {
+                [0.2 + 1.6 * (x - base) as f32 / (n_ramp - 1) as f32; 3]
+            } else {
+                [1.4, 0.9, 0.7]
+            };
+            for c in 0..3 {
+                img.data[c * w + x] = 10f32.powf(-(d_min[c] + gamma[c] * log_h[c]));
+            }
+        }
+        let render = |sat: f32| {
+            let mut out = img.clone();
+            Pipeline::new()
+                .push(Box::new(ConvertNegative {
+                    opts: ConvertOptions {
+                        detect_border: false,
+                        inversion: InversionMode::Print,
+                        color_separation: 1.0,
+                        print_saturation: sat,
+                        ..Default::default()
+                    },
+                    analysis: None,
+                }))
+                .execute(&mut out);
+            out
+        };
+        let px = |im: &Image3, x: usize| [im.data[x], im.data[w + x], im.data[2 * w + x]];
+        let spread = |p: [f32; 3]| {
+            let m = (p[0] + p[1] + p[2]) / 3.0;
+            (p[0] - m).abs().max((p[1] - m).abs()).max((p[2] - m).abs()) / m.max(1e-6)
+        };
+        let (raw, nominal, strong) = (render(0.0), render(1.0), render(1.5));
+        let patch = w - 1;
+        let (s0, s1, s2) = (
+            spread(px(&raw, patch)),
+            spread(px(&nominal, patch)),
+            spread(px(&strong, patch)),
+        );
+        assert!(s1 > s0 * 1.1, "no saturation gain: raw {s0}, nominal {s1}");
+        assert!(s2 > s1, "not monotone: nominal {s1}, strong {s2}");
+        // The compensation adds no cast of its own to the gray ramp. The raw
+        // print already has a slight one in the deep shadows (the patch
+        // pulls the frame's analysis), which more saturation enhances a
+        // little, as it would any color; a pure gray scene stays neutral
+        // (`print_mode_gray_scene_is_neutral`, nominal saturation).
+        for im in [&nominal, &strong] {
+            for x in base..base + n_ramp {
+                let (p, r) = (px(im, x), px(&raw, x));
+                if (p[0] + p[1] + p[2]) / 3.0 > 0.01 {
+                    assert!(
+                        spread(p) < spread(r) * 1.6 + 0.01,
+                        "gray cast at x={x}: {p:?}, raw {r:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// Roll printing: two frames of one roll (a dark scene, a bright one)
@@ -882,28 +842,7 @@ mod tests {
                 .execute(&mut img);
             img.data
         };
-        assert_eq!(run(InversionMode::Print), run(InversionMode::Density));
-    }
-
-    #[test]
-    fn color_separation_boosts_color_keeps_gray() {
-        let run = |sep: f32, x: [f32; 3]| {
-            let mut img = Image3::new(1, 1);
-            img.data.copy_from_slice(&x);
-            separate_and_expose(&mut img, sep, 2.1);
-            img.data
-        };
-        let flat = run(1.0, [0.8, 0.5, 0.4]);
-        let sep = run(1.4, [0.8, 0.5, 0.4]);
-        assert!(
-            sep[0] > flat[0] && sep[2] < flat[2],
-            "not more saturated: {flat:?} -> {sep:?}"
-        );
-        assert_eq!(
-            run(1.0, [0.5; 3]),
-            run(1.4, [0.5; 3]),
-            "a gray must stay unchanged"
-        );
+        assert_eq!(run(InversionMode::Print), run(InversionMode::Linear));
     }
 
     #[test]

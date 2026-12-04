@@ -37,8 +37,8 @@ fn main() {
     }
 
     for (label, inv) in [
-        ("density", InversionMode::Density),
         ("linear", InversionMode::Linear),
+        ("print", InversionMode::Print),
     ] {
         let mut im = img.clone();
         let opts = ConvertOptions {

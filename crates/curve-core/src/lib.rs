@@ -24,12 +24,13 @@ pub use pipeline::{
 };
 pub use presets::{scanner_gamma, ScannerPreset, SCANNER_PRESETS};
 pub use print::{
-    auto_lights, layer_balance, lights_for_density, measure_print, paper, print_pixel,
-    reference_density, roll_reference, PaperLayer, PaperModel, PaperPreset, PrintMeasure,
-    PrintSettings, PrintStage, DEFAULT_PAPER, MID_GRAY_DENSITY, PAPERS,
+    auto_lights, default_paper, layer_balance, lights_for_density, measure_print, paper, papers,
+    print_pixel, reference_density, roll_reference, PaperLayer, PaperModel, PaperPreset,
+    PrintMeasure, PrintSettings, PrintStage, DEFAULT_PAPER_ID, MID_GRAY_DENSITY,
+    SPEKTRAFILM_CREDIT,
 };
 pub use retouch::{
-    identity_curve, parse_preset, ParsedPreset, Retouch, RetouchApply, HSL_BANDS, MAX_PRESET_BYTES,
+    identity_curve, parse_preset, preset_to_xmp, ParsedPreset, Retouch, RetouchApply, HSL_BANDS, MAX_PRESET_BYTES,
 };
 pub use stages::{
     analyze, dark_quantile_excluding_spike, density, luminance_map, ColorModel, ConvertOptions,

@@ -1,0 +1,46 @@
+{
+  "id": "kodak-endura-premier",
+  "name": "Kodak Professional Endura Premier",
+  "source": "Derived from the spektrafilm profile 'kodak_endura_premier' (version 0.3.2) by Andrea Volpato, https://github.com/andreavolpato/spektrafilm. Modified: fitted to Curve's parametric print model by tools/spektrafilm_paper.py (see papers/CHANGELOG.txt).",
+  "license": "CC BY-SA 4.0, see papers/SPEKTRAFILM_LICENSE.txt",
+  "layers": [
+    {
+      "gamma": 4.71232,
+      "d_max": 2.5756,
+      "mid": 0.0653,
+      "toe": 0.23269,
+      "shoulder": 0.17747
+    },
+    {
+      "gamma": 3.5239,
+      "d_max": 1.78227,
+      "mid": 0.0,
+      "toe": 0.20611,
+      "shoulder": 0.20867
+    },
+    {
+      "gamma": 4.24912,
+      "d_max": 1.95688,
+      "mid": -0.02404,
+      "toe": 0.22377,
+      "shoulder": 0.18621
+    }
+  ],
+  "dyes": [
+    [
+      1.0,
+      0.08368,
+      0.0
+    ],
+    [
+      0.14773,
+      1.0,
+      0.09698
+    ],
+    [
+      0.0,
+      0.08136,
+      1.0
+    ]
+  ]
+}

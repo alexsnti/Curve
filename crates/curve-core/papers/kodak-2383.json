@@ -1,0 +1,46 @@
+{
+  "id": "kodak-2383",
+  "name": "Kodak Vision 2383",
+  "source": "Derived from the spektrafilm profile 'kodak_2383' (version 0.3.2) by Andrea Volpato, https://github.com/andreavolpato/spektrafilm. Modified: fitted to Curve's parametric print model by tools/spektrafilm_paper.py (see papers/CHANGELOG.txt).",
+  "license": "CC BY-SA 4.0, see papers/SPEKTRAFILM_LICENSE.txt",
+  "layers": [
+    {
+      "gamma": 8.16616,
+      "d_max": 3.79101,
+      "mid": 0.00368,
+      "toe": 0.50562,
+      "shoulder": 0.49766
+    },
+    {
+      "gamma": 3.97805,
+      "d_max": 3.00797,
+      "mid": 0.0,
+      "toe": 0.27974,
+      "shoulder": 0.2511
+    },
+    {
+      "gamma": 9.45476,
+      "d_max": 3.46038,
+      "mid": 0.02367,
+      "toe": 0.66595,
+      "shoulder": 0.51294
+    }
+  ],
+  "dyes": [
+    [
+      1.0,
+      0.10756,
+      0.0
+    ],
+    [
+      0.15746,
+      1.0,
+      0.08506
+    ],
+    [
+      0.03743,
+      0.11325,
+      1.0
+    ]
+  ]
+}

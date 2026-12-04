@@ -1,0 +1,46 @@
+{
+  "id": "kodak-portra-endura",
+  "name": "Kodak Professional Portra Endura",
+  "source": "Derived from the spektrafilm profile 'kodak_portra_endura' (version 0.3.2) by Andrea Volpato, https://github.com/andreavolpato/spektrafilm. Modified: fitted to Curve's parametric print model by tools/spektrafilm_paper.py (see papers/CHANGELOG.txt).",
+  "license": "CC BY-SA 4.0, see papers/SPEKTRAFILM_LICENSE.txt",
+  "layers": [
+    {
+      "gamma": 6.34057,
+      "d_max": 2.51659,
+      "mid": 0.08219,
+      "toe": 0.48236,
+      "shoulder": 0.53243
+    },
+    {
+      "gamma": 4.84856,
+      "d_max": 1.85602,
+      "mid": 0.0,
+      "toe": 0.42843,
+      "shoulder": 0.63783
+    },
+    {
+      "gamma": 3.78354,
+      "d_max": 1.87299,
+      "mid": 0.02179,
+      "toe": 0.32833,
+      "shoulder": 0.23712
+    }
+  ],
+  "dyes": [
+    [
+      1.0,
+      0.05917,
+      0.0
+    ],
+    [
+      0.16741,
+      1.0,
+      0.0856
+    ],
+    [
+      0.008,
+      0.07112,
+      1.0
+    ]
+  ]
+}

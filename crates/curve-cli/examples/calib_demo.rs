@@ -87,7 +87,7 @@ fn main() {
 
     let opts = ConvertOptions {
         wb: WBMode::Dynamic,
-        inversion: InversionMode::Density,
+        inversion: InversionMode::Linear,
         auto_tone: false, // calibration measures the pre-LUT linear image
         ..Default::default()
     };

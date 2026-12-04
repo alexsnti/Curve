@@ -1,0 +1,46 @@
+{
+  "id": "fujifilm-crystal-archive-typeii",
+  "name": "Fujifilm Crystal Archive Type II",
+  "source": "Derived from the spektrafilm profile 'fujifilm_crystal_archive_typeii' (version 0.3.2) by Andrea Volpato, https://github.com/andreavolpato/spektrafilm. Modified: fitted to Curve's parametric print model by tools/spektrafilm_paper.py (see papers/CHANGELOG.txt).",
+  "license": "CC BY-SA 4.0, see papers/SPEKTRAFILM_LICENSE.txt",
+  "layers": [
+    {
+      "gamma": 5.56387,
+      "d_max": 2.52242,
+      "mid": 0.10354,
+      "toe": 0.44116,
+      "shoulder": 0.24347
+    },
+    {
+      "gamma": 4.36107,
+      "d_max": 1.90697,
+      "mid": 0.0,
+      "toe": 0.38047,
+      "shoulder": 0.34652
+    },
+    {
+      "gamma": 6.83971,
+      "d_max": 2.01843,
+      "mid": 0.09773,
+      "toe": 0.70925,
+      "shoulder": 0.26081
+    }
+  ],
+  "dyes": [
+    [
+      1.0,
+      0.05665,
+      0.0
+    ],
+    [
+      0.12041,
+      1.0,
+      0.06401
+    ],
+    [
+      0.0,
+      0.08606,
+      1.0
+    ]
+  ]
+}

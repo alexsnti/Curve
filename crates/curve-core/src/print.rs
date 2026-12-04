@@ -14,8 +14,10 @@
 //!    channels: `M` has a unit diagonal and non-negative off-diagonals);
 //! 5. output `10^(-Dp)`, linear, relative to the paper white (1.0).
 //!
-//! The paper is parametric, not spectral: its values are set by hand or
-//! fitted on a chart (`calib`), never taken from another product.
+//! The paper is parametric, not spectral. The built-in papers are fitted to
+//! the spectral paper profiles of spektrafilm (files in `papers/`,
+//! CC BY-SA 4.0, see `papers/CHANGELOG.txt`); a paper can also be fitted on
+//! a chart (`calib`).
 
 use crate::image::Image3;
 use crate::pipeline::Stage;
@@ -52,7 +54,49 @@ pub struct PaperPreset {
     pub id: &'static str,
     pub display: &'static str,
     pub model: PaperModel,
+    /// Data source to credit (None = Curve's own values).
+    pub credit: Option<&'static str>,
 }
+
+/// Credit line of the papers derived from spektrafilm (CC BY-SA 4.0).
+pub const SPEKTRAFILM_CREDIT: &str = "Paper data derived from spektrafilm by Andrea Volpato \
+     (https://github.com/andreavolpato/spektrafilm), CC BY-SA 4.0, modified \
+     (fitted to Curve's print model)";
+
+/// Papers fitted to spektrafilm profiles (`tools/spektrafilm_paper.py`),
+/// embedded as their JSON files: (id, display name, file).
+const SPEKTRAFILM_PAPERS: [(&str, &str, &str); 6] = [
+    (
+        "kodak-endura-premier",
+        "Kodak Endura Premier",
+        include_str!("../papers/kodak-endura-premier.json"),
+    ),
+    (
+        "kodak-portra-endura",
+        "Kodak Portra Endura",
+        include_str!("../papers/kodak-portra-endura.json"),
+    ),
+    (
+        "kodak-supra-endura",
+        "Kodak Supra Endura",
+        include_str!("../papers/kodak-supra-endura.json"),
+    ),
+    (
+        "kodak-ektacolor-edge",
+        "Kodak Ektacolor Edge",
+        include_str!("../papers/kodak-ektacolor-edge.json"),
+    ),
+    (
+        "fujifilm-crystal-archive-typeii",
+        "Fujifilm Crystal Archive Type II",
+        include_str!("../papers/fujifilm-crystal-archive-typeii.json"),
+    ),
+    (
+        "kodak-2383",
+        "Kodak Vision 2383 (cinema print film)",
+        include_str!("../papers/kodak-2383.json"),
+    ),
+];
 
 /// Neutral contrast of the default paper per unit of layer D-max: every
 /// layer has the same curve shape, scaled by its D-max, so a neutral
@@ -69,23 +113,51 @@ const fn layer(d_max: f32) -> PaperLayer {
     }
 }
 
-/// Default paper: hand-set, uncalibrated values of the right order for a
+/// Synthetic paper for the tests: hand-set values of the right order for a
 /// glossy RA-4 paper (neutral contrast ~2.8, neutral D-max 2.4, mild dye
 /// crosstalk). Layer D-max = dyes^-1 * [2.4; 2.4; 2.4], so the paper black
-/// is neutral. To be replaced by chart fits.
-pub const DEFAULT_PAPER: PaperModel = PaperModel {
+/// is neutral. Not offered to users.
+#[cfg(test)]
+pub(crate) const TEST_PAPER: PaperModel = PaperModel {
     layers: [layer(2.172), layer(1.937), layer(1.710)],
     dyes: [[1.00, 0.10, 0.02], [0.15, 1.00, 0.08], [0.05, 0.30, 1.00]],
 };
 
-pub const PAPERS: [PaperPreset; 1] = [PaperPreset {
-    id: "curve-ra4",
-    display: "Curve RA-4 (uncalibrated)",
-    model: DEFAULT_PAPER,
-}];
+/// Id of the default paper, the first built-in one.
+pub const DEFAULT_PAPER_ID: &str = "kodak-endura-premier";
+
+/// Built-in papers, fitted to spektrafilm profiles; the default first.
+/// Parsed once; a file that fails to parse is a build defect (the tests
+/// check every file).
+pub fn papers() -> &'static [PaperPreset] {
+    static LIST: std::sync::OnceLock<Vec<PaperPreset>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut list = Vec::with_capacity(SPEKTRAFILM_PAPERS.len());
+        for (id, display, text) in SPEKTRAFILM_PAPERS {
+            match PaperModel::from_json(text) {
+                Ok(model) => list.push(PaperPreset {
+                    id,
+                    display,
+                    model,
+                    credit: Some(SPEKTRAFILM_CREDIT),
+                }),
+                Err(e) => debug_assert!(false, "embedded paper {id}: {e}"),
+            }
+        }
+        list
+    })
+}
 
 pub fn paper(id: &str) -> Option<&'static PaperPreset> {
-    PAPERS.iter().find(|p| p.id == id)
+    papers().iter().find(|p| p.id == id)
+}
+
+/// The default paper model (`DEFAULT_PAPER_ID`).
+pub fn default_paper() -> PaperModel {
+    paper(DEFAULT_PAPER_ID)
+        .or(papers().first())
+        .expect("built-in papers")
+        .model
 }
 
 /// Print-time settings: what a printer adjusts at the enlarger.
@@ -125,6 +197,35 @@ pub fn mat_vec(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
         m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
         m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
     ]
+}
+
+/// Density-domain matrix that offsets the paper's dye crosstalk, as the
+/// interimage effects of a real color negative do. In the straight part of
+/// the curves the print density moves by `M · diag(gamma) · dlogE`; feeding
+/// `diag(gamma)^-1 · M^-1 · diag(gamma)` before the paper cancels `M` there.
+/// Each row is scaled to sum 1, so equal densities (a neutral) stay equal
+/// and the filtration is unchanged. `strength` blends from the identity
+/// (0 = raw paper, muted colors) to the full compensation (1).
+pub fn dye_compensation(paper: &PaperModel, strength: f32) -> [[f32; 3]; 3] {
+    if strength == 0.0 {
+        return IDENTITY3;
+    }
+    let Some(inv) = invert3(&paper.dyes) else {
+        return IDENTITY3;
+    };
+    let g = paper.layers.map(|l| l.gamma.max(1e-3));
+    let mut c = IDENTITY3;
+    for (i, row) in c.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            let full = inv[i][j] * g[j] / g[i];
+            *v = IDENTITY3[i][j] + strength * (full - IDENTITY3[i][j]);
+        }
+        let sum: f32 = row.iter().sum();
+        if sum.abs() > 1e-3 {
+            row.iter_mut().for_each(|v| *v /= sum);
+        }
+    }
+    c
 }
 
 /// Inverse of a 3x3 matrix, `None` when singular.
@@ -546,7 +647,11 @@ impl PaperModel {
                 layers.len()
             ));
         }
-        let mut paper = DEFAULT_PAPER;
+        // every field is overwritten below
+        let mut paper = PaperModel {
+            layers: [layer(1.0); 3],
+            dyes: IDENTITY3,
+        };
         for (c, (l, v)) in paper.layers.iter_mut().zip(layers).enumerate() {
             let field = |name: &str| {
                 v.get(name)
@@ -833,7 +938,7 @@ mod tests {
 
     #[test]
     fn inverse_response_roundtrip() {
-        for l in &DEFAULT_PAPER.layers {
+        for l in &TEST_PAPER.layers {
             for &g in &GRADES {
                 for k in 1..20 {
                     let a = l.d_max * k as f32 / 20.0;
@@ -853,7 +958,7 @@ mod tests {
         let mut prev = [0f32; 3];
         for i in 0..=300 {
             let d = -0.5 + i as f32 * 0.01;
-            let out = print_pixel(&DEFAULT_PAPER, &s, [d; 3]);
+            let out = print_pixel(&TEST_PAPER, &s, [d; 3]);
             for c in 0..3 {
                 assert!(out[c] >= prev[c] - 1e-6, "channel {c} decreased at dn={d}");
                 assert!((0.0..=1.0).contains(&out[c]));
@@ -861,8 +966,8 @@ mod tests {
             prev = out;
         }
         // full range: deep black to paper white
-        let black = print_pixel(&DEFAULT_PAPER, &s, [-0.5; 3]);
-        let white = print_pixel(&DEFAULT_PAPER, &s, [2.5; 3]);
+        let black = print_pixel(&TEST_PAPER, &s, [-0.5; 3]);
+        let white = print_pixel(&TEST_PAPER, &s, [2.5; 3]);
         assert!(black.iter().all(|&v| v < 0.02), "black {black:?}");
         assert!(white.iter().all(|&v| v > 0.95), "white {white:?}");
     }
@@ -871,7 +976,7 @@ mod tests {
     /// output is linear in the negative density with slope grade * gamma.
     #[test]
     fn straight_line_slope_is_grade_times_gamma() {
-        let mut paper = DEFAULT_PAPER;
+        let mut paper = TEST_PAPER;
         paper.dyes = IDENTITY3;
         for &g in &GRADES {
             let s = PrintSettings {
@@ -894,7 +999,7 @@ mod tests {
     /// With an identity dye matrix, the green light only moves green.
     #[test]
     fn light_acts_on_its_own_layer() {
-        let mut paper = DEFAULT_PAPER;
+        let mut paper = TEST_PAPER;
         paper.dyes = IDENTITY3;
         let base = print_pixel(&paper, &PrintSettings::default(), [0.4; 3]);
         let s = PrintSettings {
@@ -924,6 +1029,67 @@ mod tests {
         img
     }
 
+    /// Built-in papers: every embedded file parses and validates, ids are
+    /// unique, the spektrafilm-derived ones carry their credit, and with the
+    /// automatic filtration each prints a gray wedge close to neutral over
+    /// the midtones (real papers are not perfectly neutral at the ends).
+    #[test]
+    fn built_in_papers_load_and_print_gray() {
+        let list = papers();
+        assert_eq!(
+            list.len(),
+            SPEKTRAFILM_PAPERS.len(),
+            "a paper failed to parse"
+        );
+        assert_eq!(list[0].id, DEFAULT_PAPER_ID);
+        for (i, p) in list.iter().enumerate() {
+            p.model
+                .validate()
+                .unwrap_or_else(|e| panic!("{}: {e}", p.id));
+            assert!(
+                list[..i].iter().all(|q| q.id != p.id),
+                "duplicate id {}",
+                p.id
+            );
+            assert!(p.credit.is_some(), "{}", p.id);
+        }
+        let d_min = [0.25f32, 0.65, 0.90];
+        let w = 256;
+        let neg = gray_wedge_negative(w, d_min, [0.6; 3]);
+        let dn_ref = reference_density(&neg, d_min, 0.5);
+        for p in list {
+            let base = PrintSettings::default();
+            let (exposure, light) =
+                auto_lights(&p.model, &base, dn_ref, MID_GRAY_DENSITY, true).unwrap();
+            let settings = PrintSettings {
+                exposure,
+                light,
+                ..base
+            };
+            let mut img = neg.clone();
+            PrintStage {
+                paper: p.model,
+                settings,
+                d_min,
+            }
+            .run(&mut img);
+            let mut worst = 0f32;
+            let mut prev = f32::MIN; // denser negative = lighter print
+            for x in 0..w {
+                let v = [img.data[x], img.data[w + x], img.data[2 * w + x]];
+                let mean = (v[0] + v[1] + v[2]) / 3.0;
+                assert!(mean >= prev - 1e-5, "{}: not monotone at x={x}", p.id);
+                prev = mean;
+                // midtones: print density about 0.3 to 1.5
+                if (0.03..=0.5).contains(&mean) {
+                    let spread = v.iter().fold(0f32, |m, &c| m.max((c - mean).abs())) / mean;
+                    worst = worst.max(spread);
+                }
+            }
+            assert!(worst < 0.08, "{}: midtone cast {worst}", p.id);
+        }
+    }
+
     #[test]
     fn auto_lights_prints_the_wedge_neutral() {
         let d_min = [0.25f32, 0.65, 0.90];
@@ -937,7 +1103,7 @@ mod tests {
                     ..Default::default()
                 };
                 let (exposure, light) =
-                    auto_lights(&DEFAULT_PAPER, &base, dn_ref, MID_GRAY_DENSITY, lock).unwrap();
+                    auto_lights(&TEST_PAPER, &base, dn_ref, MID_GRAY_DENSITY, lock).unwrap();
                 if lock {
                     assert_eq!(light[0], 0.0);
                 }
@@ -947,7 +1113,7 @@ mod tests {
                     ..base
                 };
                 // reference point: neutral at the aimed density
-                let p = print_pixel(&DEFAULT_PAPER, &settings, dn_ref);
+                let p = print_pixel(&TEST_PAPER, &settings, dn_ref);
                 for (c, v) in p.iter().enumerate() {
                     let d = -v.log10();
                     assert!((d - MID_GRAY_DENSITY).abs() < 2e-3, "grade={g} c={c} d={d}");
@@ -955,7 +1121,7 @@ mod tests {
                 // whole wedge: neutral from paper white to D-max (chroma < 1 %)
                 let mut img = neg.clone();
                 PrintStage {
-                    paper: DEFAULT_PAPER,
+                    paper: TEST_PAPER,
                     settings,
                     d_min,
                 }
@@ -989,7 +1155,7 @@ mod tests {
         };
         let mut img = neg.clone();
         PrintStage {
-            paper: DEFAULT_PAPER,
+            paper: TEST_PAPER,
             settings,
             d_min,
         }
@@ -1001,7 +1167,7 @@ mod tests {
             for c in 0..3 {
                 dn[c] = -v[c].log10() - d_min[c];
             }
-            let want = print_pixel(&DEFAULT_PAPER, &settings, mat_vec(&settings.neg_unmix, dn));
+            let want = print_pixel(&TEST_PAPER, &settings, mat_vec(&settings.neg_unmix, dn));
             for (c, w) in want.iter().enumerate() {
                 let got = img.data[c * n + i];
                 assert!((got - w).abs() < 1e-3, "i={i} c={c} got={got} want={w}");
@@ -1011,7 +1177,7 @@ mod tests {
 
     #[test]
     fn paper_json_roundtrip() {
-        let mut p = DEFAULT_PAPER;
+        let mut p = TEST_PAPER;
         p.layers[1].mid = -0.12;
         p.dyes[2][1] = 0.27;
         let back = PaperModel::from_json(&p.to_json()).unwrap();
@@ -1037,15 +1203,15 @@ mod tests {
     fn paper_json_from_calib_report() {
         let report = format!(
             "{{\n  \"patches\": [{{\"name\": \"dark skin\", \"de00\": 0.1, \"ok\": true, \"x\": null}}],\n  \"mean\": 0.4,\n  \"print_fit\": {{\"mean_after\": 0.4, \"paper\": {}}}\n}}",
-            DEFAULT_PAPER.to_json()
+            TEST_PAPER.to_json()
         );
         let p = PaperModel::from_json(&report).unwrap();
-        assert!((p.layers[0].d_max - DEFAULT_PAPER.layers[0].d_max).abs() < 1e-5);
+        assert!((p.layers[0].d_max - TEST_PAPER.layers[0].d_max).abs() < 1e-5);
     }
 
     #[test]
     fn paper_json_rejects_bad_input() {
-        let good = DEFAULT_PAPER.to_json();
+        let good = TEST_PAPER.to_json();
         let cases = [
             ("", "empty"),
             ("{", "truncated"),
@@ -1073,7 +1239,7 @@ mod tests {
         assert!(PaperModel::from_json(&deep).is_err());
         assert!(PaperModel::from_json(&" ".repeat(MAX_PAPER_BYTES + 1)).is_err());
         // singular dye matrix
-        let mut p = DEFAULT_PAPER;
+        let mut p = TEST_PAPER;
         p.dyes = [[1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         assert!(PaperModel::from_json(&p.to_json()).is_err());
     }
@@ -1095,12 +1261,47 @@ mod tests {
 
     #[test]
     fn invert3_roundtrip() {
-        let inv = invert3(&DEFAULT_PAPER.dyes).unwrap();
+        let inv = invert3(&TEST_PAPER.dyes).unwrap();
         let v = [0.3f32, 1.1, 0.7];
-        let back = mat_vec(&inv, mat_vec(&DEFAULT_PAPER.dyes, v));
+        let back = mat_vec(&inv, mat_vec(&TEST_PAPER.dyes, v));
         for c in 0..3 {
             assert!((back[c] - v[c]).abs() < 1e-5);
         }
         assert!(invert3(&[[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 1.0]]).is_none());
+    }
+
+    /// Dye compensation: identity at 0, rows summing to 1 (neutrals kept),
+    /// and at 1 the straight-line print response `M · diag(gamma) · C` has
+    /// far less crosstalk than the raw paper's `M · diag(gamma)`.
+    #[test]
+    fn dye_compensation_cancels_crosstalk() {
+        assert_eq!(dye_compensation(&TEST_PAPER, 0.0), IDENTITY3);
+        let c = dye_compensation(&TEST_PAPER, 1.0);
+        for row in &c {
+            assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        }
+        let g = TEST_PAPER.layers.map(|l| l.gamma);
+        let response = |u: &[[f32; 3]; 3]| {
+            let mut r = [[0f32; 3]; 3];
+            for (i, row) in r.iter_mut().enumerate() {
+                for (j, v) in row.iter_mut().enumerate() {
+                    *v = (0..3).map(|k| TEST_PAPER.dyes[i][k] * g[k] * u[k][j]).sum();
+                }
+            }
+            // off-diagonal share of each row
+            r.map(|row| {
+                let total: f32 = row.iter().map(|v| v.abs()).sum();
+                (total - row.iter().cloned().fold(f32::MIN, f32::max)) / total
+            })
+        };
+        let (raw, comp) = (response(&IDENTITY3), response(&c));
+        for i in 0..3 {
+            assert!(
+                comp[i] < raw[i] * 0.5,
+                "row {i}: raw {} comp {}",
+                raw[i],
+                comp[i]
+            );
+        }
     }
 }

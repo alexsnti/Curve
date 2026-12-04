@@ -987,8 +987,8 @@ mod tests {
     /// from the default paper.
     #[test]
     fn fit_print_recovers_distorted_paper() {
-        use crate::print::{inverse_layer_response, invert3, DEFAULT_PAPER};
-        let mut truth = DEFAULT_PAPER;
+        use crate::print::{inverse_layer_response, invert3, TEST_PAPER};
+        let mut truth = TEST_PAPER;
         for (l, (g, d, t, sh)) in truth.layers.iter_mut().zip([
             (2.9, 2.30, 0.05, 0.15),
             (2.0, 1.90, 0.12, 0.08),
@@ -1013,7 +1013,7 @@ mod tests {
         let refs = cc24_lab();
         let truth_err = print_objective(&truth, &settings, &dn24, &refs);
 
-        let res = fit_print(&dn24, &settings, &DEFAULT_PAPER, 800);
+        let res = fit_print(&dn24, &settings, &TEST_PAPER, 800);
         eprintln!(
             "truth {truth_err:.2}, before {:.2}, after {:.2} (max {:.2}, neutrals {:.2}), {} iterations",
             res.mean_before, res.mean_after, res.max_after, res.neutrals_after, res.iterations

@@ -1,0 +1,42 @@
+Paper files derived from spektrafilm
+====================================
+
+The *.json paper files in this folder are derived from print-stock profiles of
+spektrafilm by Andrea Volpato:
+
+    spektrafilm by Andrea Volpato
+    https://github.com/andreavolpato/spektrafilm
+    Licensed CC BY-SA 4.0 (see SPEKTRAFILM_LICENSE.txt, kept unchanged)
+
+They are licensed CC BY-SA 4.0 as well. This license covers these data files
+only, not the rest of Curve.
+
+Source profiles: spektrafilm 0.3.2, src/spektrafilm/data/profiles/
+    kodak_endura_premier.json            -> kodak-endura-premier.json
+    kodak_portra_endura.json             -> kodak-portra-endura.json
+    kodak_supra_endura.json              -> kodak-supra-endura.json
+    kodak_ektacolor_edge.json            -> kodak-ektacolor-edge.json
+    fujifilm_crystal_archive_typeii.json -> fujifilm-crystal-archive-typeii.json
+    kodak_2383.json                      -> kodak-2383.json
+
+Modifications (2026-12-04, by the Curve project), made by
+tools/spektrafilm_paper.py:
+
+- The spectral data are reduced to Curve's parametric print model. Each
+  layer's characteristic curve is fitted with Curve's ramp (gamma, d_max,
+  mid, toe, shoulder); mids are made relative to the green layer.
+- The 3x3 dye matrix is the mean Jacobian of the print's sRGB channel
+  densities over the dye amounts along the neutral axis (print densities 0.3
+  to 1.5), computed from the profile's dye spectral densities and base
+  density under a 5003 K illuminant and the CIE 1931 observer. Its diagonal
+  is moved into the layers, so the matrix has a unit diagonal.
+- Neutral balance: Curve balances the negative on its green layer, while in
+  a lab the negative's printing densities are matched to the paper. The red
+  and blue layers are therefore rescaled along log-exposure (gamma and mid)
+  until a gray prints gray over the midtones (print densities 0.3 to 1.5);
+  the curve shapes (toe, shoulder, D-max) are kept.
+- The spectral sensitivities and the remaining profile data are not used.
+
+The original profiles were made by their author from Kodak and Fujifilm
+datasheets and other public data; the original data are property of their
+respective holders.

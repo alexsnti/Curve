@@ -31,6 +31,9 @@ for bin in curve-gui curve; do
 done
 sed "s/__VERSION__/$VERSION/g" installer/macos/Info.plist > "$APP/Contents/Info.plist"
 cp assets/icon/curve.icns "$APP/Contents/Resources/curve.icns"
+# built-in paper data derived from spektrafilm (CC BY-SA 4.0): license and changes
+mkdir -p "$APP/Contents/Resources/papers"
+cp crates/curve-core/papers/SPEKTRAFILM_LICENSE.txt crates/curve-core/papers/CHANGELOG.txt "$APP/Contents/Resources/papers/"
 
 IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
 if [ -n "$IDENTITY" ]; then

@@ -39,9 +39,8 @@ fn main() {
         };
     }
     opts.inversion = match std::env::var("CURVE_RENDER").as_deref() {
-        Ok("density") => InversionMode::Density,
-        Ok("print") => InversionMode::Print,
-        _ => InversionMode::Linear,
+        Ok("linear") => InversionMode::Linear,
+        _ => InversionMode::Print,
     };
     let mut img = Image3::from_rgb16(th.w, th.h, &th.data);
     let mut pipeline = Pipeline::new()

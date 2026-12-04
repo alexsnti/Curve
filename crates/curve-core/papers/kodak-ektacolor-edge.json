@@ -1,0 +1,46 @@
+{
+  "id": "kodak-ektacolor-edge",
+  "name": "Kodak Ektacolor Edge",
+  "source": "Derived from the spektrafilm profile 'kodak_ektacolor_edge' (version 0.3.2) by Andrea Volpato, https://github.com/andreavolpato/spektrafilm. Modified: fitted to Curve's parametric print model by tools/spektrafilm_paper.py (see papers/CHANGELOG.txt).",
+  "license": "CC BY-SA 4.0, see papers/SPEKTRAFILM_LICENSE.txt",
+  "layers": [
+    {
+      "gamma": 5.74503,
+      "d_max": 2.33583,
+      "mid": 0.00662,
+      "toe": 0.31418,
+      "shoulder": 0.4685
+    },
+    {
+      "gamma": 5.09471,
+      "d_max": 1.79635,
+      "mid": 0.0,
+      "toe": 0.37724,
+      "shoulder": 0.51362
+    },
+    {
+      "gamma": 6.80422,
+      "d_max": 1.87441,
+      "mid": -0.02349,
+      "toe": 0.47732,
+      "shoulder": 0.5094
+    }
+  ],
+  "dyes": [
+    [
+      1.0,
+      0.05372,
+      0.0
+    ],
+    [
+      0.18075,
+      1.0,
+      0.07253
+    ],
+    [
+      0.00922,
+      0.08974,
+      1.0
+    ]
+  ]
+}

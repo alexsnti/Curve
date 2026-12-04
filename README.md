@@ -12,9 +12,11 @@ It works with color negatives, black-and-white negatives and slides, whether you
 
 Cropping comes first, and it matters more than it looks: the film borders throw off the analysis, so Curve suggests a frame when you open a scan and you adjust it with the handles.
 
-Then you set up the conversion: film type, a film look, a print style, white balance. Curve inverts the scan using the film's density instead of a plain invert, which is why colors hold up.
+Then you set up the conversion: film type, paper, brightness and color. Curve inverts the scan using the film's density instead of a plain invert, which is why colors hold up.
 
-For color negatives there is also a **Print** mode, which simulates a darkroom color print. The negative filters the light of a paper with its own contrast and dyes. You adjust it the way you would at the enlarger: paper exposure, contrast grade, and yellow and magenta filters. Filtration is automatic by default. **Print the whole roll alike** gives every open frame one shared filtration, so a sunset stays warm instead of being neutralized.
+Color negatives are rendered by default in **Print** mode, which simulates a darkroom color print. The negative filters the light of a paper with its own contrast and dyes. You adjust brightness, contrast and color (blue ↔ yellow, green ↔ magenta), which are the enlarger's exposure, paper grade and filters. Color balance is automatic by default. **Same balance for the whole roll** gives every open frame one shared balance, so a sunset stays warm instead of being neutralized. The **Tone curve** mode remains available, with film looks and print styles.
+
+The paper menu offers six real stocks: Kodak Endura Premier (the default), Portra Endura, Supra Endura, Ektacolor Edge, Fujifilm Crystal Archive Type II and the Kodak Vision 2383 cinema print film. Their data come from [spektrafilm](https://github.com/andreavolpato/spektrafilm) by Andrea Volpato, digitized from the manufacturers' datasheets, and are adapted to Curve's print model.
 
 To match the paper to your film, photograph a ColorChecker on it and fit a paper with the command-line tool. Then load the paper file in the Print section.
 
@@ -24,7 +26,7 @@ The `curve` command is installed next to the app: in `C:\Program Files\Curve` on
 curve calib chart.tif --corners "x,y;x,y;x,y;x,y" --negative-scan --model print --fit --paper-out paper.json
 ```
 
-When the positive looks right, you move on to retouching. Exposure, color, tone curve, detail, grain, vignetting, color grading and HSL are all there, and Lightroom presets (`.xmp`, `.lrtemplate`) import as they are. A healing brush removes dust: one click per spot, with zoom. Export is 16-bit TIFF (sRGB) or JPEG.
+When the positive looks right, you move on to retouching. Exposure, color, tone curve, detail, grain, vignetting, color grading and HSL are all there, and Lightroom presets (`.xmp`, `.lrtemplate`) import as they are. Your own settings save as presets too, from the Conversion tab (film, rendering, paper and print settings) and from the Retouch tab. A healing brush removes dust: one click per spot, with zoom. Export is 16-bit TIFF (sRGB) or JPEG.
 
 The interface comes in English, French and Spanish; the language menu is at the top right.
 
@@ -58,6 +60,10 @@ cargo run --release -p curve-gui
 ```
 
 The first build takes a few minutes.
+
+## Credits
+
+The built-in Kodak and Fujifilm papers are derived from [spektrafilm](https://github.com/andreavolpato/spektrafilm) by Andrea Volpato, licensed [CC BY-SA 4.0](crates/curve-core/papers/SPEKTRAFILM_LICENSE.txt), and modified (fitted to Curve's print model, see [CHANGELOG](crates/curve-core/papers/CHANGELOG.txt)). These paper files stay under CC BY-SA 4.0.
 
 ## License
 

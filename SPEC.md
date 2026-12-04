@@ -206,9 +206,11 @@ the harness exists; each film stock now needs its own photographed chart.
 
 ## 11. Print model (implemented)
 
-`curve-core::print`, third rendering mode `InversionMode::Print` (color
-negatives only; B&W and slides keep their paths). Instead of reconstructing
-the scene and shaping it with tone curves, the negative stays in density and
+`curve-core::print`, rendering mode `InversionMode::Print`, the default for
+color negatives (B&W and slides keep their paths). The other mode,
+`InversionMode::Linear`, inverts the values and shapes them with tone
+curves; the former `Density` mode (scene reconstruction + tone curves) was
+removed. Instead of shaping the image with tone curves, the negative stays in density and
 filters the light of a parametric color paper, as in an RA-4 print. The paper
 carries the tone: in this mode `ToneCurveApply`, `AutoTone` and the
 statistical white balance are skipped (`ConvertOptions::renders_print`);
@@ -221,7 +223,7 @@ Per pixel, channel c ∈ {R, G, B}, after `Linearize` (V = linear transmittance)
 1. Negative density relative to the film base:
    `dn_c = −log10(V_c) − d_min_c` (`d_min` from `FilmAnalysis`).
 2. Unmixing in density: `dn ← U · dn`, with
-   `U = neg_unmix · S(color_separation) · diag(balance)`.
+   `U = C(print_saturation) · neg_unmix · S(color_separation) · diag(balance)`.
    - `balance_c`: least-squares slope of `dn_g` on `dn_c` over the frame,
      through the film base, clamped 0.5–2 (`layer_balance`). Scanner
      sensitivities differ from the paper's, so the layer contrasts seen by
@@ -229,6 +231,15 @@ Per pixel, channel c ∈ {R, G, B}, after `Linearize` (V = linear transmittance)
    - `S(s) = s·I + (1−s)/3·J`: the color separation as a matrix; rows sum to
      1, a gray stays gray.
    - `neg_unmix`: user matrix, identity by default.
+   - `C(s)` (`dye_compensation`): offsets the paper's dye crosstalk, as the
+     interimage effects of a real negative do. In the straight part of the
+     curves the print density moves by `M · diag(gamma) · dlogE`;
+     `C(1) = diag(gamma)⁻¹ · M⁻¹ · diag(gamma)` cancels `M` there. Rows are
+     scaled to sum 1 (a gray stays gray, the filtration is unchanged);
+     `C(s)` blends from the identity (0 = raw paper, muted colors, the
+     behaviour before this option) to the full compensation (1, default).
+     Without it the default paper prints ~30 % less chroma than the other
+     modes on the test chart.
 3. Paper log-exposure: `logE_c = exposure + light_c − dn_c` (enlarger
    exposure and filtration as log-exposure offsets; a filter of density f
    removes f from its layer).
@@ -251,12 +262,13 @@ interpolation over logE), rayon-parallel per pixel.
 |---|---|
 | Paper (`PaperModel`) | per layer `gamma, d_max, mid, toe, shoulder`; 6 off-diagonals of `dyes` |
 | Printer (`PrintSettings`) | `exposure` (log10), `grade`, `light[3]`, `neg_unmix` |
-| Options (`ConvertOptions`) | `paper`, `print`, `print_auto`, `print_lock_cyan`, `print_balance`, `print_reference` |
+| Options (`ConvertOptions`) | `paper`, `print`, `print_auto`, `print_lock_cyan`, `print_balance`, `print_saturation`, `print_reference` |
 
-Default paper `curve-ra4` (hand-set, uncalibrated): neutral D-max 2.4 —
-layer `d_max = M⁻¹ · [2.4, 2.4, 2.4]` — and every layer with the same curve
-shape scaled by its D-max (`gamma = 1.17 · d_max`), so a neutral exposure
-prints neutral from paper white to D-max. Neutral contrast ≈ 2.8.
+Default paper `kodak-endura-premier` (`print::DEFAULT_PAPER_ID`, see 11.5).
+The tests also use a synthetic hand-set paper (`TEST_PAPER`, not offered to
+users): neutral D-max 2.4 — layer `d_max = M⁻¹ · [2.4, 2.4, 2.4]` — and
+every layer with the same curve shape scaled by its D-max
+(`gamma = 1.17 · d_max`). Neutral contrast ≈ 2.8.
 
 ### 11.3 Filtration
 
@@ -305,18 +317,56 @@ shoulder} ×3], "dyes": [[…3] ×3]}`, layers and dye rows in R, G, B order.
 dependency: a minimal JSON reader (1 MiB max, depth 32). `validate` checks
 physical bounds (gamma 0.1–10, d_max 0.3–4, mid −3–3, toe/shoulder 0–1,
 dye diagonal 0.5–2, off-diagonals 0–1, invertible M). CLI `--paper` and the
-GUI's Print section take a built-in id or such a file.
+GUI's Print section take a built-in id or such a file. Extra fields (such
+as `id`, `name`, `source`, `license`) are ignored.
+
+Built-in papers (`print::papers()`): six papers fitted to the spectral print-stock profiles of
+[spektrafilm](https://github.com/andreavolpato/spektrafilm) (Andrea Volpato,
+CC BY-SA 4.0): `kodak-endura-premier` (default), `kodak-portra-endura`,
+`kodak-supra-endura`, `kodak-ektacolor-edge`,
+`fujifilm-crystal-archive-typeii`, `kodak-2383` (cinema print film). They
+live as JSON files in `crates/curve-core/papers/`, embedded with
+`include_str!` and parsed once; that folder holds the unchanged license and a
+`CHANGELOG.txt` of the modifications, and stays CC BY-SA 4.0 (the rest of
+Curve does not). The GUI shows the credit under the paper menu; both
+installers ship the license and the changelog.
+
+`tools/spektrafilm_paper.py` (numpy, scipy) makes them:
+1. Dye matrix: the profile's dye spectral densities and base density are
+   rendered under a 5003 K illuminant through the CIE 1931 observer
+   (analytic fit of Wyman, Sloan and Shirley, 2013) into linear sRGB,
+   relative to the paper white; `M` is the mean Jacobian of the channel
+   densities over the dye amounts along the neutral axis (print densities
+   0.3–1.5), its diagonal moved into the layers.
+2. Layer curves: each characteristic curve fitted with `ramp` (residual
+   ≈ 0.002–0.007 in density).
+3. Neutral balance: Curve balances the negative on its green layer, where a
+   lab negative's printing densities are matched to the paper; the red and
+   blue layers are rescaled along log-exposure until a gray prints gray over
+   the midtones. Remaining cast over the midtones: 3–7 % depending on the
+   paper (curve shapes differ), tested by `built_in_papers_load_and_print_gray`.
+Not used: the spectral sensitivities (the negative is seen through the
+scanner, not the paper). A 3×3 matrix holds the mixing around neutrals
+only; saturated colors stay approximate.
 
 ### 11.6 CLI and GUI
 
-- `curve convert … --invert print [--paper <id|file>] [--print-exposure
-  <stops>] [--grade <x>] [--filter C,M,Y] [--no-auto-filter]`; the analysis
+- `curve convert … [--invert print|linear] [--paper <id|file>] [--print-exposure
+  <stops>] [--grade <x>] [--filter C,M,Y] [--no-auto-filter]
+  [--print-saturation <0..2>]`; `print` is the default. The analysis
   line on stderr reports the filtration used.
-- GUI: Conversion → Print shows the Print section (paper + Load…, paper
-  exposure in stops, grade, yellow and magenta filters, Advanced: cyan
-  filter and automatic filtration, "Print the whole roll alike" / "This frame
-  alone") and hides contrast, print style, auto brightness, the curve plot
-  and white balance.
+- GUI: Conversion → Print (default) / Tone curve. Print shows the Print
+  section, named by effect rather than in lab terms (the tooltips give the
+  lab equivalent): paper + Load…; Brightness in stops (= −exposure);
+  Contrast (= grade); Blue ↔ Yellow and Green ↔ Magenta (= `light[2]`,
+  `light[1]`: the opposite of the yellow and magenta filters); "Same
+  balance for the whole roll" / "This frame alone"; Advanced: Red ↔ Cyan
+  (`light[0]`), Dye correction (`print_saturation`) and Auto balance
+  (`print_auto`). It hides contrast, print style, auto brightness, the curve
+  plot and white balance. The Color section's Saturation
+  (`color_separation`) acts on the negative's densities and is shown in
+  Print only. Its Temperature and Green-magenta (`HueLook`) are hidden in
+  Print, where the paper's color axes replace them, unless already non-zero.
 
 ### 11.7 Tests
 
@@ -332,8 +382,8 @@ GUI's Print section take a built-in id or such a file.
   5.4 → 0.02).
 - `curve-gui`: Print preview neutral and increasing, measures cached with the
   analysis; roll button shares the reference and the print settings.
-- Linear and Density outputs checked bit-identical to their pre-print
-  versions on a synthetic negative.
+- Linear output checked bit-identical to its pre-print version on a
+  synthetic negative.
 
 ### 11.8 Limits and next steps
 

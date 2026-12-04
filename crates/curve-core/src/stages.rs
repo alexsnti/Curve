@@ -1,7 +1,7 @@
 //! Scan analysis: film densities, film border, white balance.
 
 use crate::image::Image3;
-use crate::print::{measure_print, PaperModel, PrintMeasure, PrintSettings, DEFAULT_PAPER};
+use crate::print::{default_paper, measure_print, PaperModel, PrintMeasure, PrintSettings};
 use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +83,10 @@ pub struct ConvertOptions {
     /// (scanner sensitivities differ from the paper's, so the layer
     /// contrasts seen by the scanner are not balanced for printing).
     pub print_balance: bool,
+    /// Print mode: share of the paper's dye crosstalk offset before
+    /// printing (`print::dye_compensation`), as a real negative's interimage
+    /// effects do. 0 = raw paper (muted colors), 1 = nominal.
+    pub print_saturation: f32,
     /// Print mode: measures shared by a whole roll (see
     /// `print::roll_reference`). When set, they replace the frame's own
     /// layer balance and reference density: every frame of the roll then
@@ -109,15 +113,16 @@ impl Default for ConvertOptions {
             black_q: 0.0002,
             pre_saturation: 1.0,
             detect_border: true,
-            inversion: InversionMode::Linear,
+            inversion: InversionMode::Print,
             auto_tone: true,
             film_gamma: 0.6,
             color_separation: 1.1,
-            paper: DEFAULT_PAPER,
+            paper: default_paper(),
             print: PrintSettings::default(),
             print_auto: true,
             print_lock_cyan: true,
             print_balance: true,
+            print_saturation: 1.0,
             print_reference: None,
         }
     }
@@ -137,13 +142,12 @@ pub struct FilmAnalysis {
     pub print: Option<PrintMeasure>,
 }
 
-/// Inversion domain: density (log, physical film model), linear
-/// on the values (Lightroom-curves-like approach, more permissive), or a
-/// simulated color print (the negative filters the light of a paper model,
-/// see `print`; color negatives only).
+/// Rendering of a color negative: a simulated color print (the negative
+/// filters the light of a paper model, see `print`; the default), or a
+/// linear inversion on the values shaped by tone curves (Lightroom-curves-
+/// like approach). B&W negatives and slides have their own path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InversionMode {
-    Density,
     Linear,
     Print,
 }

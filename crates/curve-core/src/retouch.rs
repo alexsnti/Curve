@@ -772,8 +772,8 @@ fn parse_xmp(text: &str) -> Parsed {
         let li = seg[..end].find("<rdf:li")?;
         let gt = seg[li..end].find('>')? + li + 1;
         let lt = seg[gt..end].find('<').map(|i| gt + i).unwrap_or(end);
-        let n = seg[gt..lt].trim();
-        (!n.is_empty()).then(|| n.to_string())
+        let n = xml_unescape(seg[gt..lt].trim());
+        (!n.is_empty()).then_some(n)
     });
     (scalars, curves, name)
 }
@@ -988,6 +988,110 @@ pub fn parse_preset(text: &str) -> Result<ParsedPreset, String> {
         retouch: r,
         ignored,
     })
+}
+
+/// Lightroom keys and values of every scalar setting, in the units
+/// `parse_preset` reads back. The temperature is written as the slider value
+/// (Curve's -100..100), not in kelvins.
+fn scalar_settings(r: &Retouch) -> Vec<(String, f32)> {
+    let mut v: Vec<(String, f32)> = [
+        ("Temperature", r.temperature),
+        ("Exposure2012", r.exposure),
+        ("Contrast2012", r.contrast),
+        ("Highlights2012", r.highlights),
+        ("Shadows2012", r.shadows),
+        ("Whites2012", r.whites),
+        ("Blacks2012", r.blacks),
+        ("Tint", r.tint),
+        ("Vibrance", r.vibrance),
+        ("Saturation", r.saturation),
+        ("Dehaze", r.dehaze),
+        ("Clarity2012", r.clarity),
+        ("Texture", r.texture),
+        ("Sharpness", r.sharpness),
+        ("SharpenRadius", r.sharp_radius),
+        ("LuminanceSmoothing", r.luminance_nr),
+        ("ColorNoiseReduction", r.color_nr),
+        ("GrainAmount", r.grain),
+        ("GrainSize", r.grain_size),
+        ("PostCropVignetteAmount", r.vignette),
+        ("SplitToningShadowHue", r.split_shadow_hue),
+        ("SplitToningShadowSaturation", r.split_shadow_sat),
+        ("SplitToningHighlightHue", r.split_high_hue),
+        ("SplitToningHighlightSaturation", r.split_high_sat),
+        ("SplitToningBalance", r.split_balance),
+        ("ShadowTint", r.shadow_tint),
+        ("ParametricShadows", r.parametric[0]),
+        ("ParametricDarks", r.parametric[1]),
+        ("ParametricLights", r.parametric[2]),
+        ("ParametricHighlights", r.parametric[3]),
+        ("ParametricShadowSplit", r.parametric_splits[0]),
+        ("ParametricMidtoneSplit", r.parametric_splits[1]),
+        ("ParametricHighlightSplit", r.parametric_splits[2]),
+    ]
+    .iter()
+    .map(|(k, x)| (k.to_string(), *x))
+    .collect();
+    for (zi, zone) in ["Global", "Midtone", "Shadow", "Highlight"].iter().enumerate() {
+        v.push((format!("ColorGrade{zone}Hue"), r.grade[zi][0]));
+        v.push((format!("ColorGrade{zone}Sat"), r.grade[zi][1]));
+        v.push((format!("ColorGrade{zone}Lum"), r.grade[zi][2]));
+    }
+    for (ci, prim) in ["Red", "Green", "Blue"].iter().enumerate() {
+        v.push((format!("{prim}Hue"), r.calib[ci][0]));
+        v.push((format!("{prim}Saturation"), r.calib[ci][1]));
+    }
+    for (b, band) in HSL_BANDS.iter().enumerate() {
+        v.push((format!("HueAdjustment{band}"), r.hsl[b][0]));
+        v.push((format!("SaturationAdjustment{band}"), r.hsl[b][1]));
+        v.push((format!("LuminanceAdjustment{band}"), r.hsl[b][2]));
+    }
+    v
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Writes retouch settings as a Lightroom-style XMP preset that
+/// `parse_preset` reads back to the same settings (the preset files Curve
+/// saves). Lightroom itself would read the temperature as kelvins.
+pub fn preset_to_xmp(r: &Retouch, name: &str) -> String {
+    let mut out = String::from(
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Curve\">\n \
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  \
+         <rdf:Description rdf:about=\"\"\n    \
+         xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\"\n",
+    );
+    for (k, v) in scalar_settings(r) {
+        out.push_str(&format!("    crs:{k}=\"{v}\"\n"));
+    }
+    out.push_str("   >\n");
+    out.push_str(&format!(
+        "   <crs:Name>\n    <rdf:Alt>\n     <rdf:li xml:lang=\"x-default\">{}</rdf:li>\n    </rdf:Alt>\n   </crs:Name>\n",
+        xml_escape(name)
+    ));
+    for (i, key) in CURVE_KEYS.iter().enumerate() {
+        out.push_str(&format!("   <crs:{key}>\n    <rdf:Seq>\n"));
+        for (x, y) in &r.curves[i] {
+            out.push_str(&format!("     <rdf:li>{}, {}</rdf:li>\n", x * 255.0, y * 255.0));
+        }
+        out.push_str(&format!("    </rdf:Seq>\n   </crs:{key}>\n"));
+    }
+    out.push_str("  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n");
+    out
 }
 
 #[cfg(test)]
@@ -1364,5 +1468,37 @@ mod tests {
         let _ = parse_preset(&attrs);
         assert!(t.elapsed().as_secs_f32() < 1.0, "{:?}", t.elapsed());
         assert!(parse_preset(&"x".repeat(MAX_PRESET_BYTES + 1)).is_err());
+    }
+
+    /// A saved preset reads back to the same settings and name.
+    #[test]
+    fn saved_preset_reads_back() {
+        let mut r = Retouch {
+            exposure: 0.35,
+            contrast: -12.0,
+            temperature: 18.0,
+            sharp_radius: 1.4,
+            grain: 22.0,
+            split_shadow_hue: 210.0,
+            ..Default::default()
+        };
+        r.grade[2] = [200.0, 15.0, -5.0];
+        r.calib[1] = [-4.0, 9.0];
+        r.hsl[3] = [5.0, -20.0, 10.0];
+        r.parametric[1] = -8.0;
+        r.curves[0] = vec![(0.0, 0.05), (0.5, 0.55), (1.0, 1.0)];
+        r.curves[2] = vec![(0.0, 0.0), (0.25, 0.2), (1.0, 0.95)];
+        let p = parse_preset(&preset_to_xmp(&r, "Mine & <yours>")).unwrap();
+        assert_eq!(p.name.as_deref(), Some("Mine & <yours>"));
+        let mut back = p.retouch.clone();
+        for (a, b) in back.curves.iter().zip(&r.curves) {
+            assert_eq!(a.len(), b.len());
+            for (pa, pb) in a.iter().zip(b) {
+                assert!((pa.0 - pb.0).abs() < 1e-5 && (pa.1 - pb.1).abs() < 1e-5);
+            }
+        }
+        back.curves = r.curves.clone();
+        assert_eq!(back, r);
+        assert!(p.ignored.is_empty());
     }
 }

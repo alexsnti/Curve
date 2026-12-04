@@ -53,17 +53,20 @@ enum Commands {
         /// Disables film border detection.
         #[arg(long)]
         no_border: bool,
-        /// Rendering: linear | density (scene reconstruction + tone curve)
-        /// | print (simulated color print; --film, --tone, auto-tone and --wb
-        /// are not used, the paper and its filtration carry tone and color).
-        #[arg(long, default_value = "linear")]
+        /// Rendering of color negatives: print (simulated color print, the
+        /// default; --film, --tone, auto-tone and --wb are not used, the paper
+        /// and its filtration carry tone and color) | linear (linear inversion
+        /// + tone curve).
+        #[arg(long, default_value = "print")]
         invert: String,
         /// Disables auto-tone (bounded gamma, NLP-style).
         #[arg(long)]
         no_auto_tone: bool,
-        /// Print mode: paper: built-in id (curve-ra4) or a JSON file
+        /// Print mode: paper: built-in id (kodak-endura-premier, the default,
+        /// kodak-portra-endura, kodak-supra-endura, kodak-ektacolor-edge,
+        /// fujifilm-crystal-archive-typeii, kodak-2383) or a JSON file
         /// (written by `calib --model print --fit --paper-out`, or its --out report).
-        #[arg(long, default_value = "curve-ra4")]
+        #[arg(long, default_value = "kodak-endura-premier")]
         paper: String,
         /// Print mode: exposure correction in stops (+1 = darker print).
         #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
@@ -79,6 +82,10 @@ enum Commands {
         /// --print-exposure and --filter then set the absolute values.
         #[arg(long)]
         no_auto_filter: bool,
+        /// Print mode: color saturation, as the share of the paper's dye
+        /// crosstalk that is offset (0 = raw paper, muted; 1 = nominal).
+        #[arg(long, default_value_t = 1.0)]
+        print_saturation: f32,
         /// Lightroom preset (.xmp or .lrtemplate) applied after conversion.
         #[arg(long)]
         preset: Option<PathBuf>,
@@ -120,16 +127,13 @@ enum Commands {
         /// White balance for the negative conversion.
         #[arg(long, default_value = "dynamic")]
         wb: String,
-        /// Inversion domain for the negative conversion: density | linear
-        #[arg(long, default_value = "linear")]
-        invert: String,
         /// Model measured/fitted on a negative scan: profile (tone-curve
         /// film profile) | print (paper model of the print rendering)
         #[arg(long, default_value = "profile")]
         model: String,
         /// Print model: paper used for the report and as the fit seed:
-        /// built-in id (curve-ra4) or a JSON file.
-        #[arg(long, default_value = "curve-ra4")]
+        /// built-in id (see --paper of convert) or a JSON file.
+        #[arg(long, default_value = "kodak-endura-premier")]
         paper: String,
         /// Print model: writes the fitted paper (JSON), usable with
         /// `convert --invert print --paper <file>`.
@@ -192,6 +196,7 @@ fn run_convert(
         paper: print.paper,
         print: print.settings,
         print_auto: print.auto,
+        print_saturation: print.saturation,
         ..Default::default()
     };
     if inversion == InversionMode::Print && color != ColorModel::Negative {
@@ -254,7 +259,6 @@ fn run_calib(
     profile: Option<&'static curve_core::FilmProfile>,
     scanner: String,
     wb: WBMode,
-    inversion: InversionMode,
     print_paper: Option<PaperModel>,
     paper_out: Option<PathBuf>,
     iters: usize,
@@ -276,7 +280,8 @@ fn run_calib(
         let opts = ConvertOptions {
             gamma_in: scanner_gamma(&scanner).ok_or(format!("unknown scanner: {scanner}"))?,
             wb,
-            inversion,
+            // the film profile shapes the linear inversion
+            inversion: InversionMode::Linear,
             // a calibration report/fit must see the pre-LUT linear image:
             // auto-tone and tone presets stay out of the measurement
             auto_tone: false,
@@ -463,7 +468,7 @@ fn load_paper(arg: &str) -> Result<PaperModel, Box<dyn Error + Send + Sync>> {
     }
     let path = std::path::Path::new(arg);
     if !path.is_file() {
-        let ids: Vec<&str> = curve_core::PAPERS.iter().map(|p| p.id).collect();
+        let ids: Vec<&str> = curve_core::papers().iter().map(|p| p.id).collect();
         return Err(format!(
             "unknown paper: {arg} (built-in: {}; or a JSON file)",
             ids.join(", ")
@@ -567,6 +572,7 @@ struct PrintArgs {
     paper: PaperModel,
     settings: PrintSettings,
     auto: bool,
+    saturation: f32,
 }
 
 /// "C,M,Y" subtractive filtration in density -> per-layer light offsets
@@ -604,6 +610,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             grade,
             filter,
             no_auto_filter,
+            print_saturation,
             preset,
             hue_shift,
             sat_shift,
@@ -611,6 +618,11 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             let paper = load_paper(&paper)?;
             if !(0.3..=3.0).contains(&grade) {
                 return Err(format!("--grade must be in 0.3..3, got {grade}").into());
+            }
+            if !(0.0..=2.0).contains(&print_saturation) {
+                return Err(
+                    format!("--print-saturation must be in 0..2, got {print_saturation}").into(),
+                );
             }
             let print = PrintArgs {
                 paper,
@@ -624,6 +636,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     ..Default::default()
                 },
                 auto: !no_auto_filter,
+                saturation: print_saturation,
             };
             let look = parse_look(hue_shift.as_deref(), sat_shift.as_deref())?;
             let color = match color.as_str() {
@@ -653,10 +666,12 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 id => Some(film_profile(id).ok_or(format!("unknown film profile: {id}"))?),
             };
             let inversion = match invert.as_str() {
-                "density" => InversionMode::Density,
                 "linear" => InversionMode::Linear,
                 "print" => InversionMode::Print,
-                other => return Err(format!("unknown inversion domain: {other}").into()),
+                "density" => {
+                    return Err("the density rendering was removed: use print or linear".into())
+                }
+                other => return Err(format!("unknown rendering: {other} (print|linear)").into()),
             };
             let retouch = match &preset {
                 Some(path) => {
@@ -696,7 +711,6 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             profile,
             scanner,
             wb,
-            invert,
             model,
             paper,
             paper_out,
@@ -730,11 +744,6 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 "highlight" => WBMode::Highlight,
                 other => return Err(format!("unknown WB: {other}").into()),
             };
-            let inversion = match invert.as_str() {
-                "density" => InversionMode::Density,
-                "linear" => InversionMode::Linear,
-                other => return Err(format!("unknown inversion domain: {other}").into()),
-            };
             let profile = match profile.as_str() {
                 "none" => None,
                 id => Some(film_profile(id).ok_or(format!("unknown film profile: {id}"))?),
@@ -751,7 +760,6 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 profile,
                 scanner,
                 wb,
-                inversion,
                 print_paper,
                 paper_out,
                 iters,
