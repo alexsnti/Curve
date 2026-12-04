@@ -556,7 +556,12 @@ mod tests {
         let (w, h, base_rows) = (32usize, 32usize, 2usize);
         let s_lo = 1.0 / 128.0; // 7 EV of scene
         let mut img = physical_negative(w, h, base_rows, s_lo);
-        let opts = ConvertOptions { detect_border: false, auto_tone: false, ..Default::default() };
+        let opts = ConvertOptions {
+            detect_border: false,
+            auto_tone: false,
+            inversion: InversionMode::Density,
+            ..Default::default()
+        };
         Pipeline::new().push(Box::new(ConvertNegative { opts, analysis: None })).execute(&mut img);
 
         let n = img.plane_len();
@@ -583,7 +588,12 @@ mod tests {
     fn inversion_is_increasing_and_neutral() {
         let (w, h, base_rows) = (64usize, 8usize, 1usize);
         let mut img = physical_negative(w, h, base_rows, 1.0 / 128.0);
-        let opts = ConvertOptions { detect_border: false, auto_tone: false, ..Default::default() };
+        let opts = ConvertOptions {
+            detect_border: false,
+            auto_tone: false,
+            inversion: InversionMode::Density,
+            ..Default::default()
+        };
         Pipeline::new().push(Box::new(ConvertNegative { opts, analysis: None })).execute(&mut img);
         let n = img.plane_len();
         let y = 4;

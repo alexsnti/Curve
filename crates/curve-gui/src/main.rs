@@ -16,8 +16,8 @@ use eframe::egui;
 
 use curve_core::{
     compose_luts, film_profile, AutoTone, ColorModel, ConvertNegative, ConvertOptions, EncodeOutput, FilmAnalysis, FilmProfile,
-    Image3, InversionMode, LAST_ANALYSIS, Linearize, Pipeline, SCANNER_PRESETS, ToneCurveApply,
-    TonePreset, WBMode, FILM_PROFILES,
+    HueLook, HueLookStage, HUE_LOOKS, Image3, InversionMode, LAST_ANALYSIS, Linearize, Pipeline, SCANNER_PRESETS, ToneCurveApply,
+    TonePreset, WBMode,
 };
 use curve_core::{heal_spots, identity_curve, monotone_lut, parse_preset, Retouch, RetouchApply, Spot, HSL_BANDS};
 use curve_io::Rgb16;
@@ -108,6 +108,7 @@ struct RenderJob {
     opts: ConvertOptions,
     film: Option<&'static FilmProfile>,
     tone: TonePreset,
+    look: HueLook,
     retouch: Retouch,
     spots: Vec<Spot>,
     crop: Option<egui::Rect>,
@@ -207,6 +208,7 @@ fn render_preview(src: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
         Pipeline::new()
             .push(Box::new(Linearize { gamma_in: opts.gamma_in }))
             .push(Box::new(ConvertNegative { opts, analysis }))
+            .push(Box::new(HueLookStage { look: job.look }))
             .push(Box::new(ToneCurveApply { luts: compose_luts(job.film, job.tone) }))
             .push(Box::new(AutoTone))
             .push(Box::new(EncodeOutput))
@@ -255,6 +257,7 @@ struct Settings {
     auto_tone: bool,
     white_q: f32,
     black_q: f32,
+    look: HueLook,
     retouch: Retouch,
     /// Name of the preset chosen in the Retouch tab (None = none).
     preset: Option<String>,
@@ -272,10 +275,11 @@ impl Default for Settings {
             tone: TonePreset::Print,
             film_id: "generic",
             detect_border: true,
-            inversion: InversionMode::Density,
+            inversion: InversionMode::Linear,
             auto_tone: true,
             white_q: 0.99,
             black_q: 0.002,
+            look: HueLook::default(),
             retouch: Retouch::default(),
             preset: None,
         }
@@ -378,6 +382,7 @@ struct CurveApp {
     preset_notice: String,
     curve_channel: usize,
     hsl_band: usize,
+    look: HueLook,
     docs: Vec<Doc>,
     current: usize,
     queue: VecDeque<PathBuf>,
@@ -436,7 +441,7 @@ impl CurveApp {
             tone: TonePreset::Print,
             film_id: "generic",
             detect_border: true,
-            inversion: InversionMode::Density,
+            inversion: InversionMode::Linear,
             auto_tone: true,
             analysis_info: String::new(),
             crop_mode: false,
@@ -456,6 +461,7 @@ impl CurveApp {
             preset_notice: String::new(),
             curve_channel: 0,
             hsl_band: 0,
+            look: HueLook::default(),
             docs: Vec::new(),
             current: 0,
             queue: VecDeque::new(),
@@ -521,6 +527,7 @@ impl CurveApp {
             opts: self.params(),
             film: self.film(),
             tone: self.tone,
+            look: self.look,
             retouch: self.retouch.clone(),
             spots: self.spots.clone(),
             // while drawing the crop, the ENTIRE image is shown so it can be drawn
@@ -1004,13 +1011,14 @@ impl CurveApp {
         let opts = self.params();
         let film = self.film();
         let tone = self.tone;
+        let look = self.look;
         let full = self.full.clone().expect("full is present (guard above)");
         let crop = self.crop.map(|c| curve_io::CropNorm { x0: c.min.x, y0: c.min.y, x1: c.max.x, y1: c.max.y });
         self.busy = true;
         self.status = t("Preparing the image for retouching…").to_string();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let result = std::panic::catch_unwind(|| export_sync(&full, crop, opts, film, tone, &Retouch::default(), &path))
+            let result = std::panic::catch_unwind(|| export_sync(&full, crop, opts, film, tone, look, &Retouch::default(), &path))
                 .unwrap_or_else(|_| Err(t("crashed while preparing the image").into()));
             curve_io::log(&format!("jpg: {:?}", result.as_ref().map(|_| "OK")));
             let _ = tx.send(match result {
@@ -1035,6 +1043,7 @@ impl CurveApp {
             let opts = self.params();
             let film = self.film();
             let tone = self.tone;
+            let look = self.look;
             let retouch = self.retouch.clone();
             let spots = self.spots.clone();
             let full = self.full.clone().expect("full is present (guard above)");
@@ -1047,7 +1056,7 @@ impl CurveApp {
                     if positive {
                         export_positive(&full, crop, &spots, &retouch, &path)
                     } else {
-                        export_sync(&full, crop, opts, film, tone, &Retouch::default(), &path)
+                        export_sync(&full, crop, opts, film, tone, look, &Retouch::default(), &path)
                     }
                 })
                     .unwrap_or_else(|_| Err(t("crashed during export").into()));
@@ -1126,6 +1135,7 @@ impl CurveApp {
             auto_tone: self.auto_tone,
             white_q: self.white_q,
             black_q: self.black_q,
+            look: self.look,
             retouch: self.retouch.clone(),
             preset: self.preset_sel.clone(),
         }
@@ -1146,6 +1156,7 @@ impl CurveApp {
         self.auto_tone = s.auto_tone;
         self.white_q = s.white_q;
         self.black_q = s.black_q;
+        self.look = s.look;
         self.retouch = s.retouch.clone();
         self.preset_sel = s.preset.clone();
         self.dirty = true;
@@ -1680,14 +1691,37 @@ impl CurveApp {
                     ],
                 );
             });
-            let mut films: Vec<(&'static str, &str)> = vec![("none", "Neutral")];
-            films.extend(FILM_PROFILES.iter().map(|p| (p.id, p.display)));
-            row(ui, "Film look", |ui| combo(ui, "film", &mut self.film_id, &films));
+            // look presets keep the user's global tint and saturation
+            // the presets only set hue, saturation and tone; the global sliders are kept
+            let keep = |l: &HueLook| HueLook { tint: 0.0, chroma: 0.0, warmth: 0.0, magenta: 0.0, ..*l };
+            let same = |a: &HueLook, b: &HueLook| keep(a) == keep(b);
+            let mut sel = if same(&self.look, &HueLook::default()) {
+                0
+            } else {
+                HUE_LOOKS.iter().position(|(_, l)| same(l, &self.look)).map_or(5, |i| i + 1)
+            };
+            let before_sel = sel;
+            let mut choices: Vec<(usize, &str)> = vec![(0, "None")];
+            choices.extend(HUE_LOOKS.iter().enumerate().map(|(i, (n, _))| (i + 1, *n)));
+            if sel == 5 {
+                choices.push((5, "Custom"));
+            }
+            row(ui, "Look", |ui| combo(ui, "look_preset", &mut sel, &choices));
+            if sel != before_sel {
+                let base = if sel == 0 { HueLook::default() } else { HUE_LOOKS[sel - 1].1 };
+                self.look = HueLook {
+                    tint: self.look.tint,
+                    chroma: self.look.chroma,
+                    warmth: self.look.warmth,
+                    magenta: self.look.magenta,
+                    ..base
+                };
+            }
             row(ui, "Conversion", |ui| {
                 segmented(
                     ui,
                     &mut self.inversion,
-                    &[(InversionMode::Density, "Accurate"), (InversionMode::Linear, "Simple")],
+                    &[(InversionMode::Linear, "Tone curve"), (InversionMode::Density, "Density")],
                 );
             });
         });
@@ -1695,6 +1729,10 @@ impl CurveApp {
         section(ui, "Color", true, |ui| {
             nlp_slider(ui, "Saturation", &mut self.color_sep, 1.0..=2.5, 1.1, 2, false)
                 .on_hover_text(t("Strength of the colors recovered from the negative"));
+            nlp_slider(ui, "Temperature", &mut self.look.warmth, -1.0..=1.0, 0.0, 2, false)
+                .on_hover_text(t("Warm or cool the whole image: negative is cooler, positive warmer"));
+            nlp_slider(ui, "Green-magenta", &mut self.look.magenta, -1.0..=1.0, 0.0, 2, false)
+                .on_hover_text(t("Shifts the image toward green (negative) or magenta (positive)"));
             row(ui, "White balance", |ui| {
                 combo(
                     ui,
@@ -1709,6 +1747,19 @@ impl CurveApp {
                     ],
                 );
             });
+        });
+
+        section(ui, "Color channels", false, |ui| {
+            ui.label(egui::RichText::new(t("All")).small().color(MUTED));
+            nlp_slider(ui, "Tint", &mut self.look.tint, -30.0..=30.0, 0.0, 0, false)
+                .on_hover_text(t("Shifts every color along the hue wheel, in degrees"));
+            nlp_slider(ui, "Saturation", &mut self.look.chroma, -0.5..=0.5, 0.0, 2, false)
+                .on_hover_text(t("Saturation of the look; grays stay untouched"));
+            for (b, name) in HSL_BANDS.iter().enumerate() {
+                ui.label(egui::RichText::new(t(*name)).small().color(MUTED));
+                nlp_slider(ui, "Tint", &mut self.look.hue[b], -30.0..=30.0, 0.0, 0, false);
+                nlp_slider(ui, "Saturation", &mut self.look.sat[b], -0.5..=0.5, 0.0, 2, false);
+            }
         });
 
         section(ui, "Light and contrast", true, |ui| {
@@ -2616,7 +2667,9 @@ fn nlp_slider(
         egui::pos2(rect.right() - 50.0, rect.bottom()),
     );
     let hit = track.expand2(egui::vec2(8.0, 0.0));
-    let mut resp = ui.interact(hit, ui.id().with(("nlp", label)), egui::Sense::click_and_drag());
+    // the id includes the address of the value: several sliders can share a label
+    let id = ui.id().with(("nlp", label, value as *const f32 as usize));
+    let mut resp = ui.interact(hit, id, egui::Sense::click_and_drag());
 
     let t_of = |v: f32| -> f32 {
         if log {
@@ -3239,6 +3292,7 @@ fn export_sync(
     opts: ConvertOptions,
     film: Option<&'static FilmProfile>,
     tone: TonePreset,
+    look: HueLook,
     retouch: &Retouch,
     path: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {    let src: Rgb16 = match crop {
@@ -3251,6 +3305,7 @@ fn export_sync(
     Pipeline::new()
         .push(Box::new(Linearize { gamma_in: opts.gamma_in }))
         .push(Box::new(ConvertNegative { opts, analysis }))
+        .push(Box::new(HueLookStage { look }))
         .push(Box::new(ToneCurveApply { luts: compose_luts(film, tone) }))
         .push(Box::new(AutoTone))
         .push(Box::new(EncodeOutput))

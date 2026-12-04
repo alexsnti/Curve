@@ -5,7 +5,8 @@ use clap::{Parser, Subcommand};
 
 use curve_core::{
     compose_luts, film_profile, scanner_gamma, AutoTone, ColorModel, ConvertNegative, ConvertOptions, EncodeOutput,
-    Image3, InversionMode, Linearize, Pipeline, Retouch, RetouchApply, ToneCurveApply, TonePreset, WBMode,
+    HueLook, HueLookStage, Image3, InversionMode, Linearize, Pipeline, Retouch, RetouchApply, ToneCurveApply, TonePreset,
+    WBMode,
 };
 
 #[derive(Parser)]
@@ -49,7 +50,7 @@ enum Commands {
         #[arg(long)]
         no_border: bool,
         /// Inversion domain: density | linear
-        #[arg(long, default_value = "density")]
+        #[arg(long, default_value = "linear")]
         invert: String,
         /// Disables auto-tone (bounded gamma, NLP-style).
         #[arg(long)]
@@ -57,6 +58,14 @@ enum Commands {
         /// Lightroom preset (.xmp or .lrtemplate) applied after conversion.
         #[arg(long)]
         preset: Option<PathBuf>,
+        /// Hue shift per color band, in degrees: 8 comma-separated values, bands
+        /// Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta (each -30..30).
+        #[arg(long, value_name = "H0,H1,...,H7")]
+        hue_shift: Option<String>,
+        /// Saturation gain per color band, minus one: 8 comma-separated values
+        /// in the same band order (each -0.5..0.5).
+        #[arg(long, value_name = "S0,S1,...,S7")]
+        sat_shift: Option<String>,
     },
     /// Isolated RAW decoding (GUI subprocess): RGB16 to a transfer file.
     DecodeRaw {
@@ -82,6 +91,7 @@ fn run_convert(
     inversion: InversionMode,
     auto_tone: bool,
     retouch: Retouch,
+    look: HueLook,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let gamma = match gamma_in {
         Some(g) => g,
@@ -112,6 +122,7 @@ fn run_convert(
     Pipeline::new()
         .push(Box::new(Linearize { gamma_in: opts.gamma_in }))
         .push(Box::new(ConvertNegative { opts, analysis: None }))
+        .push(Box::new(HueLookStage { look }))
         .push(Box::new(ToneCurveApply { luts: compose_luts(film, tone) }))
         .push(Box::new(AutoTone))
         .push(Box::new(EncodeOutput))
@@ -124,10 +135,47 @@ fn run_convert(
     Ok(())
 }
 
+/// Parses `--hue-shift` and `--sat-shift` (8 values each) into a `HueLook`.
+fn parse_look(hue: Option<&str>, sat: Option<&str>) -> Result<HueLook, Box<dyn Error + Send + Sync>> {
+    fn bands(name: &str, text: &str) -> Result<[f32; 8], Box<dyn Error + Send + Sync>> {
+        let values: Vec<f32> = text
+            .split(',')
+            .map(|v| v.trim().parse::<f32>())
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("{name}: {e}"))?;
+        <[f32; 8]>::try_from(values.as_slice()).map_err(|_| format!("{name}: expected 8 values, got {}", values.len()).into())
+    }
+    let mut look = HueLook::default();
+    if let Some(text) = hue {
+        look.hue = bands("--hue-shift", text)?;
+    }
+    if let Some(text) = sat {
+        look.sat = bands("--sat-shift", text)?;
+    }
+    Ok(look)
+}
+
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let cli = Cli::parse();
     match cli.command {
-        Commands::Convert { input, output, scanner, gamma_in, color, wb, color_separation, film, tone, no_border, invert, no_auto_tone, preset } => {
+        Commands::Convert {
+            input,
+            output,
+            scanner,
+            gamma_in,
+            color,
+            wb,
+            color_separation,
+            film,
+            tone,
+            no_border,
+            invert,
+            no_auto_tone,
+            preset,
+            hue_shift,
+            sat_shift,
+        } => {
+            let look = parse_look(hue_shift.as_deref(), sat_shift.as_deref())?;
             let color = match color.as_str() {
                 "negative" => ColorModel::Negative,
                 "bw" => ColorModel::NegativeBW,
@@ -184,6 +232,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 inversion,
                 !no_auto_tone,
                 retouch,
+                look,
             )
         }
         Commands::DecodeRaw { input, out } => {

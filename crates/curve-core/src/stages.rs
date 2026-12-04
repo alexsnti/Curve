@@ -79,7 +79,7 @@ impl Default for ConvertOptions {
             black_q: 0.0002,
             pre_saturation: 1.0,
             detect_border: true,
-            inversion: InversionMode::Density,
+            inversion: InversionMode::Linear,
             auto_tone: true,
             film_gamma: 0.6,
             color_separation: 1.1,

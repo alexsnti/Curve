@@ -17,7 +17,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 
 pub const HSL_BANDS: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"];
-const BAND_HUE: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 320.0];
+pub(crate) const BAND_HUE: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 320.0];
 const LUT_N: usize = 1024;
 
 pub fn identity_curve() -> Vec<(f32, f32)> {
@@ -133,7 +133,7 @@ fn luma(r: f32, g: f32, b: f32) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-fn rgb_to_hsv(c: [f32; 3]) -> (f32, f32, f32) {
+pub(crate) fn rgb_to_hsv(c: [f32; 3]) -> (f32, f32, f32) {
     let mx = c[0].max(c[1]).max(c[2]);
     let mn = c[0].min(c[1]).min(c[2]);
     let d = mx - mn;
@@ -150,7 +150,7 @@ fn rgb_to_hsv(c: [f32; 3]) -> (f32, f32, f32) {
     (h, s, mx)
 }
 
-fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+pub(crate) fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
     let h = h.rem_euclid(360.0) / 60.0;
     let i = h.floor();
     let f = h - i;
