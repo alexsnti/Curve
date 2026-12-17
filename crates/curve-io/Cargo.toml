@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-curve-core = { path = "../curve-core" }
 image = "0.25"
 rawler = "0.8"
 rayon = "1"

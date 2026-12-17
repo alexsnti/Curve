@@ -1229,7 +1229,6 @@ dependencies = [
 name = "curve-io"
 version = "0.1.0"
 dependencies = [
- "curve-core",
  "image",
  "rawler",
  "rayon",

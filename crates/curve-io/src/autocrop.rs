@@ -40,8 +40,10 @@ pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
     }
     let lum: Vec<f32> = th
         .data
-        .chunks_exact(3)
-        .map(|c| (c[0] as f32 + c[1] as f32 + c[2] as f32) / (3.0 * 65535.0))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| (r as f32 + g as f32 + b as f32) / (3.0 * 65535.0))
         .collect();
 
     // film-holder threshold: the holder's black is far below the film

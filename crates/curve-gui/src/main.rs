@@ -223,8 +223,8 @@ fn render_preview(src: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
 
     // negative: original values, raw display
     let mut neg = Vec::with_capacity(4 * n);
-    for c in th.data.chunks_exact(3) {
-        neg.extend_from_slice(&[(c[0] >> 8) as u8, (c[1] >> 8) as u8, (c[2] >> 8) as u8, 255]);
+    for &[r, g, b] in th.data.as_chunks::<3>().0 {
+        neg.extend_from_slice(&[(r >> 8) as u8, (g >> 8) as u8, (b >> 8) as u8, 255]);
     }
 
     let mut img = Image3::from_rgb16(th.w, th.h, &th.data);
@@ -260,7 +260,7 @@ fn render_preview(src: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
     let u16 = img.to_rgb16();
     let mut hist = Box::new([[0f32; HIST_BINS]; 3]);
     let mut pos = Vec::with_capacity(4 * n);
-    for px in u16.chunks_exact(3) {
+    for px in u16.as_chunks::<3>().0 {
         for c in 0..3 {
             hist[c][(px[c] >> 9) as usize] += 1.0;
         }
@@ -4412,8 +4412,10 @@ fn presets_dir() -> Option<PathBuf> {
 fn decode_text(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let u: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect();
         String::from_utf16_lossy(&u)
     } else {
@@ -4591,7 +4593,7 @@ fn make_thumb(ctx: &egui::Context, full: &Rgb16, path: &std::path::Path) -> egui
         .map(curve_io::raw::is_raw_extension)
         .unwrap_or(false);
     let mut rgba = Vec::with_capacity(4 * (th.w as usize) * (th.h as usize));
-    for c in th.data.chunks_exact(3) {
+    for c in th.data.as_chunks::<3>().0 {
         for v in c {
             let x = *v as f32 / 65535.0;
             let x = if is_raw { x.powf(1.0 / 2.2) } else { x };

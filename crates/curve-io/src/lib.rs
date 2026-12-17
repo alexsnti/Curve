@@ -211,8 +211,10 @@ pub fn read_raw16_bin(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>
         .into());
     }
     let pix: Vec<u16> = data[12..]
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
         .collect();
     Ok(Rgb16 { w, h, data: pix })
 }
@@ -252,8 +254,10 @@ pub fn save_rgb16(path: &Path, img: &Rgb16) -> Result<(), Box<dyn Error + Send +
         Some("jpg") | Some("jpeg") => {
             let buf8: Vec<u8> = img
                 .data
-                .chunks_exact(3)
-                .flat_map(|c| [(c[0] >> 8) as u8, (c[1] >> 8) as u8, (c[2] >> 8) as u8])
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b]| [(r >> 8) as u8, (g >> 8) as u8, (b >> 8) as u8])
                 .collect();
             let buf: ImageBuffer<Rgb<u8>, Vec<u8>> =
                 ImageBuffer::from_raw(img.w, img.h, buf8).ok_or("inconsistent dimensions")?;
