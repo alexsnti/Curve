@@ -223,8 +223,8 @@ fn render_preview(src: &Rgb16, job: &RenderJob, edge: u32) -> Rendered {
 
     // negative: original values, raw display
     let mut neg = Vec::with_capacity(4 * n);
-    for c in th.data.as_chunks::<3>().0 {
-        neg.extend_from_slice(&[(c[0] >> 8) as u8, (c[1] >> 8) as u8, (c[2] >> 8) as u8, 255]);
+    for &[r, g, b] in th.data.as_chunks::<3>().0 {
+        neg.extend_from_slice(&[(r >> 8) as u8, (g >> 8) as u8, (b >> 8) as u8, 255]);
     }
 
     let mut img = Image3::from_rgb16(th.w, th.h, &th.data);
@@ -4415,7 +4415,7 @@ fn decode_text(bytes: &[u8]) -> String {
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect();
         String::from_utf16_lossy(&u)
     } else {
