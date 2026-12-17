@@ -1032,7 +1032,10 @@ fn scalar_settings(r: &Retouch) -> Vec<(String, f32)> {
     .iter()
     .map(|(k, x)| (k.to_string(), *x))
     .collect();
-    for (zi, zone) in ["Global", "Midtone", "Shadow", "Highlight"].iter().enumerate() {
+    for (zi, zone) in ["Global", "Midtone", "Shadow", "Highlight"]
+        .iter()
+        .enumerate()
+    {
         v.push((format!("ColorGrade{zone}Hue"), r.grade[zi][0]));
         v.push((format!("ColorGrade{zone}Sat"), r.grade[zi][1]));
         v.push((format!("ColorGrade{zone}Lum"), r.grade[zi][2]));
@@ -1086,7 +1089,11 @@ pub fn preset_to_xmp(r: &Retouch, name: &str) -> String {
     for (i, key) in CURVE_KEYS.iter().enumerate() {
         out.push_str(&format!("   <crs:{key}>\n    <rdf:Seq>\n"));
         for (x, y) in &r.curves[i] {
-            out.push_str(&format!("     <rdf:li>{}, {}</rdf:li>\n", x * 255.0, y * 255.0));
+            out.push_str(&format!(
+                "     <rdf:li>{}, {}</rdf:li>\n",
+                x * 255.0,
+                y * 255.0
+            ));
         }
         out.push_str(&format!("    </rdf:Seq>\n   </crs:{key}>\n"));
     }

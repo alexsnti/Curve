@@ -2286,8 +2286,7 @@ impl CurveApp {
             // makes its dye: more blue light = more yellow dye, etc. (the
             // enlarger filter of that color is the opposite)
             let axis = |ui: &mut egui::Ui, label: &str, hint: &str, light: &mut f32| {
-                nlp_slider(ui, label, light, -0.5..=0.5, 0.0, 2, false)
-                    .on_hover_text(t(hint));
+                nlp_slider(ui, label, light, -0.5..=0.5, 0.0, 2, false).on_hover_text(t(hint));
             };
             axis(
                 ui,
@@ -2457,10 +2456,15 @@ impl CurveApp {
                     .selected_text(label)
                     .show_ui(ui, |ui| {
                         if self.conv_presets.is_empty() {
-                            ui.label(egui::RichText::new(t("No conversion preset yet.")).color(MUTED));
+                            ui.label(
+                                egui::RichText::new(t("No conversion preset yet.")).color(MUTED),
+                            );
                         }
                         for (i, p) in self.conv_presets.iter().enumerate() {
-                            if ui.selectable_label(current == Some(i), p.name.as_str()).clicked() {
+                            if ui
+                                .selectable_label(current == Some(i), p.name.as_str())
+                                .clicked()
+                            {
                                 choice = Some(i);
                             }
                         }
@@ -2474,7 +2478,9 @@ impl CurveApp {
                 self.apply_conv_preset(i);
             }
             if save {
-                let name = current.map(|i| self.conv_presets[i].name.clone()).unwrap_or_default();
+                let name = current
+                    .map(|i| self.conv_presets[i].name.clone())
+                    .unwrap_or_default();
                 self.save_dialog = Some((PresetKind::Conversion, name));
             }
         });
@@ -4373,7 +4379,13 @@ fn conv_presets_dir() -> Option<PathBuf> {
 fn file_stem_for(name: &str) -> String {
     let s: String = name
         .chars()
-        .map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c })
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let s = s.trim().trim_matches('.').to_string();
     if s.is_empty() {
