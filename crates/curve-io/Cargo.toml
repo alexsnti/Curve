@@ -8,3 +8,6 @@ curve-core = { path = "../curve-core" }
 image = "0.25"
 rawler = "0.8"
 rayon = "1"
+
+[lints]
+workspace = true

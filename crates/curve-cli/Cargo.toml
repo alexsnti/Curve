@@ -15,3 +15,6 @@ curve-core = { path = "../curve-core" }
 curve-io = { path = "../curve-io" }
 clap = { version = "4", features = ["derive"] }
 rayon = "1"
+
+[lints]
+workspace = true

@@ -631,7 +631,7 @@ impl CurveApp {
     fn is_positive(&self) -> bool {
         self.docs
             .get(self.current)
-            .map_or(false, |d| d.origin.is_some())
+            .is_some_and(|d| d.origin.is_some())
     }
 
     fn film(&self) -> Option<&'static FilmProfile> {
@@ -978,13 +978,17 @@ impl CurveApp {
                 painter.circle_stroke(
                     c,
                     (s.r * rect.width()).max(3.0),
-                    egui::Stroke::new(1.0, egui::Color32::from_white_alpha(120)),
+                    egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(120)),
                 );
             }
         }
         if let Some(h) = ctx.pointer_hover_pos().filter(|p| area.contains(*p)) {
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-            painter.circle_stroke(h, self.brush, egui::Stroke::new(1.5, egui::Color32::WHITE));
+            painter.circle_stroke(
+                h,
+                self.brush,
+                egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
+            );
         }
         chip(
             &painter,
@@ -1649,8 +1653,7 @@ impl CurveApp {
                 Err(e) => notes.push(format!("⚠ {}: {}", path.display(), t(&e))),
             }
         }
-        self.presets
-            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.presets.sort_by_key(|a| a.name.to_lowercase());
         self.preset_notice = tf(
             "{0} preset(s) imported. {1}",
             &[ok.to_string(), notes.join(" · ")],
@@ -1726,7 +1729,7 @@ impl CurveApp {
                 0.0,
                 egui::Color32::from_rgba_unmultiplied(0, 0, 0, 170),
             );
-            painter.rect_stroke(screen.shrink(18.0), 0.0, egui::Stroke::new(2.0, ACCENT));
+            painter.rect_stroke(screen.shrink(18.0), 0.0, egui::Stroke::new(2.0_f32, ACCENT));
             painter.text(
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
@@ -1741,7 +1744,7 @@ impl CurveApp {
         let frame = egui::Frame::none()
             .fill(SURFACE)
             .inner_margin(egui::Margin::symmetric(14.0, 8.0))
-            .stroke(egui::Stroke::new(1.0, BORDER));
+            .stroke(egui::Stroke::new(1.0_f32, BORDER));
         egui::TopBottomPanel::top("toolbar").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(t("Curve")).size(17.0).strong().color(TEXT));
@@ -1760,14 +1763,14 @@ impl CurveApp {
                     if self.is_positive() {
                         let btn = egui::Button::new(egui::RichText::new(t("Export")).strong().color(TEXT))
                             .fill(CONTROL)
-                            .stroke(egui::Stroke::new(1.0, BORDER_STRONG));
+                            .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG));
                         if ui.add_enabled(can, btn).on_hover_text(t("Export as TIFF or JPEG (Ctrl+E)")).clicked() {
                             self.export_dialog();
                         }
                     } else {
                         let btn = egui::Button::new(egui::RichText::new(t("Go to retouching  ›")).strong().color(TEXT))
                             .fill(CONTROL)
-                            .stroke(egui::Stroke::new(1.0, BORDER_STRONG));
+                            .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG));
                         if ui
                             .add_enabled(can, btn)
                             .on_hover_text(t("Confirms the conversion and opens the positive image in Retouch (the negative is left untouched)"))
@@ -1988,15 +1991,13 @@ impl CurveApp {
             PresetKind::Conversion => {
                 let p = read_conv_preset(&path).map_err(|e| t(&e).to_string())?;
                 self.conv_presets.push(p);
-                self.conv_presets
-                    .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                self.conv_presets.sort_by_key(|a| a.name.to_lowercase());
             }
             PresetKind::Retouch => {
                 let p = read_preset_file(&path).map_err(|e| t(&e).to_string())?;
                 self.preset_sel = Some(p.name.clone());
                 self.presets.push(p);
-                self.presets
-                    .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                self.presets.sort_by_key(|a| a.name.to_lowercase());
             }
         }
         self.status = tf("Preset “{0}” saved.", &[name.to_string()]);
@@ -2108,7 +2109,7 @@ impl CurveApp {
         let frame = egui::Frame::none()
             .fill(SURFACE)
             .inner_margin(egui::Margin::symmetric(14.0, 5.0))
-            .stroke(egui::Stroke::new(1.0, BORDER));
+            .stroke(egui::Stroke::new(1.0_f32, BORDER));
         egui::TopBottomPanel::bottom("status")
             .frame(frame)
             .show(ctx, |ui| {
@@ -2157,7 +2158,7 @@ impl CurveApp {
         let frame = egui::Frame::none()
             .fill(SURFACE)
             .inner_margin(egui::Margin::symmetric(14.0, 12.0))
-            .stroke(egui::Stroke::new(1.0, BORDER));
+            .stroke(egui::Stroke::new(1.0_f32, BORDER));
         egui::SidePanel::right("controls").exact_width(322.0).frame(frame).show(ctx, |ui| {
             histogram(ui, self.hist.as_deref());
             ui.add_space(10.0);
@@ -2631,7 +2632,7 @@ impl CurveApp {
             )
             .on_hover_text(t("Saturation of the look; grays stay untouched"));
             for (b, name) in HSL_BANDS.iter().enumerate() {
-                ui.label(egui::RichText::new(t(*name)).small().color(MUTED));
+                ui.label(egui::RichText::new(t(name)).small().color(MUTED));
                 nlp_slider(
                     ui,
                     "Tint",
@@ -2771,7 +2772,7 @@ impl CurveApp {
                 .color(TEXT),
         )
         .fill(ACCENT_DIM)
-        .stroke(egui::Stroke::new(1.0, BORDER_STRONG))
+        .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
         .min_size(egui::vec2(w, 32.0));
         if ui
             .add_enabled(self.full.is_some() && !self.busy && !self.crop_mode, gen)
@@ -2790,7 +2791,7 @@ impl CurveApp {
                 t("ENABLE BRUSH")
             };
             let mut btn = egui::Button::new(egui::RichText::new(label).strong().color(TEXT))
-                .stroke(egui::Stroke::new(1.0, BORDER_STRONG))
+                .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
                 .min_size(egui::vec2(w, 30.0));
             btn = btn.fill(if self.spot_mode { ACCENT_DIM } else { CONTROL });
             if ui
@@ -2844,11 +2845,11 @@ impl CurveApp {
                     .presets
                     .iter()
                     .find(|p| &p.name == n)
-                    .map_or(false, |p| p.retouch != self.retouch),
+                    .is_some_and(|p| p.retouch != self.retouch),
                 None => false,
             };
             let label = match &current {
-                Some(n) if modified => tf("{0} (modified)", &[n.clone()]),
+                Some(n) if modified => tf("{0} (modified)", std::slice::from_ref(n)),
                 Some(n) => n.clone(),
                 None => t("None").to_string(),
             };
@@ -3099,7 +3100,7 @@ impl CurveApp {
         section(ui, "Color grading", false, |ui| {
             let zones = ["Global", "Midtones", "Shadows", "Highlights"];
             for (zi, zone) in zones.iter().enumerate() {
-                ui.label(egui::RichText::new(t(*zone)).small().color(MUTED));
+                ui.label(egui::RichText::new(t(zone)).small().color(MUTED));
                 nlp_slider(
                     ui,
                     "Tint",
@@ -3187,7 +3188,7 @@ impl CurveApp {
 
         section(ui, "Calibration", false, |ui| {
             for (ci, prim) in ["Red", "Green", "Blue"].iter().enumerate() {
-                ui.label(egui::RichText::new(t(*prim)).small().color(MUTED));
+                ui.label(egui::RichText::new(t(prim)).small().color(MUTED));
                 adjust(
                     ui,
                     "Tint",
@@ -3246,7 +3247,7 @@ impl CurveApp {
         let frame = egui::Frame::none()
             .fill(SURFACE)
             .inner_margin(egui::Margin::symmetric(10.0, 8.0))
-            .stroke(egui::Stroke::new(1.0, BORDER));
+            .stroke(egui::Stroke::new(1.0_f32, BORDER));
         let mut switch = None;
         let mut close = None;
         let mut add = false;
@@ -3283,7 +3284,7 @@ impl CurveApp {
                                     rect.expand(1.0),
                                     0.0,
                                     egui::Stroke::new(
-                                        if selected { 2.0 } else { 1.0 },
+                                        if selected { 2.0_f32 } else { 1.0_f32 },
                                         if selected { ACCENT } else { BORDER_STRONG },
                                     ),
                                 );
@@ -3325,7 +3326,7 @@ impl CurveApp {
                                     if resp.clicked() {
                                         let on_x = ui
                                             .input(|inp| inp.pointer.interact_pos())
-                                            .map_or(false, |p| x_rect.contains(p));
+                                            .is_some_and(|p| x_rect.contains(p));
                                         if on_x {
                                             close = Some(i);
                                         } else {
@@ -3386,7 +3387,7 @@ impl CurveApp {
         let frame = egui::Frame::none()
             .fill(SURFACE)
             .inner_margin(egui::Margin::symmetric(12.0, 6.0))
-            .stroke(egui::Stroke::new(1.0, BORDER));
+            .stroke(egui::Stroke::new(1.0_f32, BORDER));
         egui::TopBottomPanel::bottom("tools")
             .frame(frame)
             .show(ctx, |ui| {
@@ -3671,7 +3672,7 @@ impl CurveApp {
                     0.0,
                     dim,
                 );
-                let thin = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(70));
+                let thin = egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(70));
                 for k in 1..3 {
                     let t = k as f32 / 3.0;
                     let x = sel.left() + sel.width() * t;
@@ -3679,12 +3680,12 @@ impl CurveApp {
                     p.line_segment([egui::pos2(x, sel.top()), egui::pos2(x, sel.bottom())], thin);
                     p.line_segment([egui::pos2(sel.left(), y), egui::pos2(sel.right(), y)], thin);
                 }
-                p.rect_stroke(sel, 0.0, egui::Stroke::new(1.5, egui::Color32::WHITE));
+                p.rect_stroke(sel, 0.0, egui::Stroke::new(1.5_f32, egui::Color32::WHITE));
                 for (fx, fy) in CROP_HANDLES {
                     let pt = egui::pos2(sel.left() + fx * sel.width(), sel.top() + fy * sel.height());
                     let sq = egui::Rect::from_center_size(pt, egui::vec2(9.0, 9.0));
                     p.rect_filled(sq, 0.0, egui::Color32::WHITE);
-                    p.rect_stroke(sq, 0.0, egui::Stroke::new(1.0, egui::Color32::from_black_alpha(200)));
+                    p.rect_stroke(sq, 0.0, egui::Stroke::new(1.0_f32, egui::Color32::from_black_alpha(200)));
                 }
                 if let Some(full) = &self.full {
                     let (w, h) = ((c.width() * full.w as f32) as u32, (c.height() * full.h as f32) as u32);
@@ -3708,7 +3709,7 @@ impl CurveApp {
                     .show(ui.ctx(), |ui| {
                         egui::Frame::none()
                             .fill(SURFACE)
-                            .stroke(egui::Stroke::new(1.0, BORDER_STRONG))
+                            .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
                             .rounding(0.0)
                             .inner_margin(egui::Margin::symmetric(14.0, 10.0))
                             .show(ui, |ui| {
@@ -3731,7 +3732,7 @@ impl CurveApp {
                                         egui::RichText::new(t("Apply")).strong().color(TEXT),
                                     )
                                     .fill(ACCENT_DIM)
-                                    .stroke(egui::Stroke::new(1.0, BORDER_STRONG));
+                                    .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG));
                                     if ui.add(apply).on_hover_text(t("Enter")).clicked() {
                                         self.apply_crop();
                                     }
@@ -3743,7 +3744,7 @@ impl CurveApp {
             // crop suggestion: dashed frame, to be confirmed
             if let (Some(sug), false, None) = (self.suggestion, self.crop_mode, self.crop) {
                 let sel = egui::Rect::from_min_max(norm_to_pos(rect, sug.min), norm_to_pos(rect, sug.max));
-                let stroke = egui::Stroke::new(1.5, TEXT);
+                let stroke = egui::Stroke::new(1.5_f32, TEXT);
                 let pts = [sel.left_top(), sel.right_top(), sel.right_bottom(), sel.left_bottom(), sel.left_top()];
                 painter.extend(egui::Shape::dashed_line(&pts, stroke, 7.0, 5.0));
                 egui::Area::new(egui::Id::new("suggest-bar"))
@@ -3753,7 +3754,7 @@ impl CurveApp {
                     .show(ui.ctx(), |ui| {
                         egui::Frame::none()
                             .fill(SURFACE)
-                            .stroke(egui::Stroke::new(1.0, BORDER_STRONG))
+                            .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
                             .inner_margin(egui::Margin::symmetric(14.0, 10.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
@@ -3768,7 +3769,7 @@ impl CurveApp {
                                     }
                                     let apply = egui::Button::new(egui::RichText::new(t("Apply")).strong().color(TEXT))
                                         .fill(ACCENT_DIM)
-                                        .stroke(egui::Stroke::new(1.0, BORDER_STRONG));
+                                        .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG));
                                     if ui.add(apply).on_hover_text(t("Enter")).clicked() {
                                         self.apply_suggestion();
                                     }
@@ -3793,7 +3794,7 @@ impl CurveApp {
         // pictogram: a film frame drawn in outline
         let icon =
             egui::Rect::from_center_size(egui::pos2(c.x, c.y - 70.0), egui::vec2(88.0, 62.0));
-        painter.rect_stroke(icon, 0.0, egui::Stroke::new(2.0, BORDER_STRONG));
+        painter.rect_stroke(icon, 0.0, egui::Stroke::new(2.0_f32, BORDER_STRONG));
         for k in 0..5 {
             let x = icon.left() + 12.0 + k as f32 * 16.0;
             painter.rect_filled(
@@ -3810,7 +3811,7 @@ impl CurveApp {
                 BORDER_STRONG,
             );
         }
-        painter.circle_stroke(icon.center(), 12.0, egui::Stroke::new(2.0, ACCENT));
+        painter.circle_stroke(icon.center(), 12.0, egui::Stroke::new(2.0_f32, ACCENT));
 
         if self.busy {
             painter.text(
@@ -3844,7 +3845,7 @@ impl CurveApp {
             egui::Rect::from_center_size(egui::pos2(c.x, c.y + 76.0), egui::vec2(190.0, 36.0));
         let btn = egui::Button::new(egui::RichText::new(t("Open a scan…")).strong().color(TEXT))
             .fill(CONTROL)
-            .stroke(egui::Stroke::new(1.0, BORDER_STRONG));
+            .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG));
         if ui.put(btn_rect, btn).clicked() {
             self.open_dialog();
         }
@@ -3884,12 +3885,12 @@ fn apply_theme(ctx: &egui::Context) {
     v.faint_bg_color = egui::Color32::from_rgb(32, 32, 34);
     v.override_text_color = Some(TEXT);
     v.selection.bg_fill = ACCENT_DIM;
-    v.selection.stroke = egui::Stroke::new(1.0, ACCENT);
+    v.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
     v.hyperlink_color = ACCENT;
     v.window_rounding = egui::Rounding::ZERO;
     v.menu_rounding = egui::Rounding::ZERO;
     v.popup_shadow = egui::epaint::Shadow::NONE;
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     for (w, fill) in [
         (&mut v.widgets.inactive, CONTROL),
         (&mut v.widgets.hovered, egui::Color32::from_rgb(56, 56, 60)),
@@ -3901,8 +3902,8 @@ fn apply_theme(ctx: &egui::Context) {
         w.weak_bg_fill = fill;
         w.bg_stroke = egui::Stroke::NONE;
     }
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, BORDER_STRONG);
-    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_STRONG);
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
     ctx.set_visuals(v);
 
     ctx.style_mut(|s| {
@@ -3934,7 +3935,7 @@ fn section(ui: &mut egui::Ui, title: &str, default_open: bool, add: impl FnOnce(
             egui::pos2(ui.max_rect().left(), y),
             egui::pos2(ui.max_rect().left() + line, y),
         ],
-        egui::Stroke::new(1.0, BORDER),
+        egui::Stroke::new(1.0_f32, BORDER),
     );
     ui.add_space(6.0);
     egui::CollapsingHeader::new(
@@ -3949,39 +3950,6 @@ fn section(ui: &mut egui::Ui, title: &str, default_open: bool, add: impl FnOnce(
         add(ui);
         ui.add_space(6.0);
     });
-}
-
-/// Underlined tabs (CONVERSION / RETOUCH).
-fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
-        for (v, label) in options {
-            let selected = *value == *v;
-            let resp = ui.add(
-                egui::Label::new(
-                    egui::RichText::new(t(*label))
-                        .size(12.0)
-                        .strong()
-                        .color(if selected { TEXT } else { MUTED }),
-                )
-                .sense(egui::Sense::click()),
-            );
-            if selected {
-                let r = resp.rect;
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(r.left(), r.bottom() + 3.0),
-                        egui::pos2(r.right(), r.bottom() + 3.0),
-                    ],
-                    egui::Stroke::new(2.0, ACCENT),
-                );
-            }
-            if resp.clicked() {
-                *value = *v;
-            }
-        }
-    });
-    ui.add_space(4.0);
 }
 
 /// "label — control" row for lists and checkboxes.
@@ -4004,7 +3972,7 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(
         ui.spacing_mut().item_spacing.x = 3.0;
         for (v, label) in options {
             let selected = *value == *v;
-            let text = egui::RichText::new(t(*label)).color(if selected {
+            let text = egui::RichText::new(t(label)).color(if selected {
                 egui::Color32::WHITE
             } else {
                 MUTED
@@ -4035,7 +4003,7 @@ fn combo_reserving<T: PartialEq + Copy>(
     let current = options
         .iter()
         .find(|(v, _)| *v == *value)
-        .map(|(_, l)| t(*l))
+        .map(|(_, l)| t(l))
         .unwrap_or("");
     egui::ComboBox::from_id_salt(id)
         .width((ui.available_width() - 8.0 - reserve).max(80.0))
@@ -4043,7 +4011,7 @@ fn combo_reserving<T: PartialEq + Copy>(
         .selected_text(current)
         .show_ui(ui, |ui| {
             for (v, label) in options {
-                ui.selectable_value(value, *v, t(*label));
+                ui.selectable_value(value, *v, t(label));
             }
         });
 }
@@ -4119,14 +4087,14 @@ fn nlp_slider(
     );
     p.line_segment(
         [egui::pos2(track.left(), cy), egui::pos2(track.right(), cy)],
-        egui::Stroke::new(2.0, egui::Color32::from_rgb(58, 58, 62)),
+        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(58, 58, 62)),
     );
     let x_default = track.left() + t_of(default.clamp(lo, hi)) * track.width();
     let x_value = track.left() + t_of(*value) * track.width();
     if modified {
         p.line_segment(
             [egui::pos2(x_default, cy), egui::pos2(x_value, cy)],
-            egui::Stroke::new(2.0, ACCENT),
+            egui::Stroke::new(2.0_f32, ACCENT),
         );
     }
     p.line_segment(
@@ -4134,7 +4102,7 @@ fn nlp_slider(
             egui::pos2(x_default, cy - 4.0),
             egui::pos2(x_default, cy + 4.0),
         ],
-        egui::Stroke::new(1.0, BORDER_STRONG),
+        egui::Stroke::new(1.0_f32, BORDER_STRONG),
     );
     p.circle_filled(
         egui::pos2(x_value, cy),
@@ -4172,12 +4140,12 @@ fn histogram(ui: &mut egui::Ui, hist: Option<&[[f32; HIST_BINS]; 3]>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 86.0), egui::Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, CANVAS);
-    p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, BORDER));
+    p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32, BORDER));
     for k in 1..4 {
         let x = rect.left() + rect.width() * k as f32 / 4.0;
         p.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(24, 24, 26)),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(24, 24, 26)),
         );
     }
     let Some(h) = hist else {
@@ -4299,29 +4267,29 @@ fn curve_editor(ui: &mut egui::Ui, pts: &mut Vec<(f32, f32)>, color: egui::Color
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, CANVAS);
-    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, BORDER));
+    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32, BORDER));
     for k in 1..4 {
         let t = k as f32 / 4.0;
-        let g = egui::Stroke::new(1.0, egui::Color32::from_rgb(28, 28, 31));
+        let g = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(28, 28, 31));
         painter.line_segment([to_screen((t, 0.0)), to_screen((t, 1.0))], g);
         painter.line_segment([to_screen((0.0, t)), to_screen((1.0, t))], g);
     }
     painter.line_segment(
         [to_screen((0.0, 0.0)), to_screen((1.0, 1.0))],
-        egui::Stroke::new(1.0, BORDER_STRONG),
+        egui::Stroke::new(1.0_f32, BORDER_STRONG),
     );
     let lut = monotone_lut(pts, 128);
     let line: Vec<egui::Pos2> = (0..lut.len())
         .map(|k| to_screen((k as f32 / (lut.len() - 1) as f32, lut[k])))
         .collect();
-    painter.add(egui::Shape::line(line, egui::Stroke::new(1.8, color)));
+    painter.add(egui::Shape::line(line, egui::Stroke::new(1.8_f32, color)));
     for (i, p) in pts.iter().enumerate() {
         let active = dragging == Some(i);
         painter.circle(
             to_screen(*p),
             if active { 6.0 } else { 5.0 },
             if active { color } else { CANVAS },
-            egui::Stroke::new(1.6, color),
+            egui::Stroke::new(1.6_f32, color),
         );
     }
 }
@@ -4430,7 +4398,7 @@ fn load_conv_presets() -> Vec<ConvPreset> {
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(conv_preset::EXTENSION))
         .filter_map(|p| read_conv_preset(&p).ok())
         .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -4522,13 +4490,13 @@ fn load_presets() -> Vec<UserPreset> {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
-            p.extension().and_then(|e| e.to_str()).map_or(false, |e| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
                 e.eq_ignore_ascii_case("xmp") || e.eq_ignore_ascii_case("lrtemplate")
             })
         })
         .filter_map(|p| read_preset_file(&p).ok())
         .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -4552,7 +4520,7 @@ fn curve_plot(ui: &mut egui::Ui, luts: &[Vec<f32>; 3]) {
     let (response, painter) = ui.allocate_painter(egui::vec2(w, w * 0.5), egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 0.0, CANVAS);
-    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, BORDER));
+    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32, BORDER));
     let inner = rect.shrink(8.0);
     let to_screen = |x: f32, y: f32| {
         egui::pos2(
@@ -4562,13 +4530,13 @@ fn curve_plot(ui: &mut egui::Ui, luts: &[Vec<f32>; 3]) {
     };
     for k in 1..4 {
         let t = k as f32 / 4.0;
-        let g = egui::Stroke::new(1.0, egui::Color32::from_rgb(28, 28, 31));
+        let g = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(28, 28, 31));
         painter.line_segment([to_screen(t, 0.0), to_screen(t, 1.0)], g);
         painter.line_segment([to_screen(0.0, t), to_screen(1.0, t)], g);
     }
     painter.line_segment(
         [to_screen(0.0, 0.0), to_screen(1.0, 1.0)],
-        egui::Stroke::new(1.0, BORDER_STRONG),
+        egui::Stroke::new(1.0_f32, BORDER_STRONG),
     );
     for (ci, col) in [[255, 100, 100], [100, 220, 130], [110, 150, 255]]
         .iter()
@@ -4585,7 +4553,7 @@ fn curve_plot(ui: &mut egui::Ui, luts: &[Vec<f32>; 3]) {
             .collect();
         painter.add(egui::Shape::line(
             pts,
-            egui::Stroke::new(1.6, egui::Color32::from_rgb(col[0], col[1], col[2])),
+            egui::Stroke::new(1.6_f32, egui::Color32::from_rgb(col[0], col[1], col[2])),
         ));
     }
 }
@@ -4707,7 +4675,7 @@ impl eframe::App for CurveApp {
                     let current = self
                         .preview_src
                         .as_ref()
-                        .map_or(false, |(_, _, s)| Arc::ptr_eq(s, &src));
+                        .is_some_and(|(_, _, s)| Arc::ptr_eq(s, &src));
                     match rendered {
                         Some(r) if current && self.full.is_some() => self.show_preview(ctx, r),
                         Some(_) => self.dirty = true,

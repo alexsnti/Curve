@@ -7,15 +7,12 @@ fn main() {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&a[1])
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.extension()
-                .map_or(false, |e| e.eq_ignore_ascii_case("raf"))
-        })
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("raf")))
         .collect();
     files.sort();
     let cell = 300usize;
     let cols = 4usize;
-    let rows = (files.len() + cols - 1) / cols;
+    let rows = files.len().div_ceil(cols);
     let (sw, sh) = (cols * cell, rows * cell);
     let mut sheet = vec![20u16; 3 * sw * sh];
     for (k, f) in files.iter().enumerate() {
@@ -38,10 +35,9 @@ fn main() {
         for y in 0..th_h {
             for x in 0..tw {
                 let (xn, yn) = (x as f32 / tw as f32, y as f32 / th_h as f32);
-                let inside = crop.map_or(true, |c| {
-                    xn >= c.x0 && xn <= c.x1 && yn >= c.y0 && yn <= c.y1
-                });
-                let border = crop.map_or(false, |c| {
+                let inside =
+                    crop.is_none_or(|c| xn >= c.x0 && xn <= c.x1 && yn >= c.y0 && yn <= c.y1);
+                let border = crop.is_some_and(|c| {
                     let t = 0.006;
                     let on_x = (xn - c.x0).abs() < t || (xn - c.x1).abs() < t;
                     let on_y = (yn - c.y0).abs() < t || (yn - c.y1).abs() < t;

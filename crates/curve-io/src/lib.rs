@@ -23,7 +23,7 @@ pub fn log(msg: &str) {
         return;
     }
     let path = dir.join("log.txt");
-    let first = LOG_FIRST.swap(true, Ordering::Relaxed) == false;
+    let first = !LOG_FIRST.swap(true, Ordering::Relaxed);
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -38,7 +38,7 @@ pub fn log(msg: &str) {
         } else {
             String::new()
         };
-        let _ = write!(f, "{}[{}] {}\n", line, ts, msg);
+        let _ = writeln!(f, "{}[{}] {}", line, ts, msg);
     }
 }
 
@@ -107,7 +107,7 @@ impl CropNorm {
         }
     }
 
-    fn to_pixels(&self, w: u32, h: u32) -> (u32, u32, u32, u32) {
+    fn to_pixels(self, w: u32, h: u32) -> (u32, u32, u32, u32) {
         let c = self.normalized();
         let x0 = (c.x0 * w as f32).floor() as u32;
         let y0 = (c.y0 * h as f32).floor() as u32;
@@ -181,60 +181,6 @@ pub fn flip_horizontal_rgb16(img: &Rgb16) -> Rgb16 {
         w: w as u32,
         h: h as u32,
         data,
-    }
-}
-
-#[cfg(test)]
-mod transform_tests {
-    use super::*;
-
-    fn sample() -> Rgb16 {
-        // 3x2: pixel (x,y) = value 10*y + x on all three channels
-        let mut data = Vec::new();
-        for y in 0..2u16 {
-            for x in 0..3u16 {
-                data.extend_from_slice(&[10 * y + x; 3]);
-            }
-        }
-        Rgb16 { w: 3, h: 2, data }
-    }
-
-    fn at(i: &Rgb16, x: usize, y: usize) -> u16 {
-        i.data[3 * (y * i.w as usize + x)]
-    }
-
-    #[test]
-    fn rotate_cw_moves_top_left_to_top_right() {
-        let r = rotate_rgb16(&sample(), 1);
-        assert_eq!((r.w, r.h), (2, 3));
-        assert_eq!(at(&r, 1, 0), 0); // (0,0) -> top-right corner
-        assert_eq!(at(&r, 0, 0), 10); // bottom-left -> top-left
-        assert_eq!(at(&r, 1, 2), 2); // top-right -> bottom-right
-    }
-
-    #[test]
-    fn four_quarter_turns_is_identity_and_180_matches_two() {
-        let s = sample();
-        let mut r = s.clone();
-        for _ in 0..4 {
-            r = rotate_rgb16(&r, 1);
-        }
-        assert_eq!(r.data, s.data);
-        assert_eq!(
-            rotate_rgb16(&s, 2).data,
-            rotate_rgb16(&rotate_rgb16(&s, 1), 1).data
-        );
-        assert_eq!(
-            rotate_rgb16(&s, 3).data,
-            rotate_rgb16(&rotate_rgb16(&rotate_rgb16(&s, 1), 1), 1).data
-        );
-    }
-
-    #[test]
-    fn flip_mirrors_rows() {
-        let f = flip_horizontal_rgb16(&sample());
-        assert_eq!(at(&f, 0, 0), 2);
-        assert_eq!(at(&f, 2, 1), 10);
     }
 }
 
@@ -369,5 +315,59 @@ pub fn thumbnail_rgb16(full: &Rgb16, max_edge: u32) -> Rgb16 {
         w: ow as u32,
         h: oh as u32,
         data: out,
+    }
+}
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+
+    fn sample() -> Rgb16 {
+        // 3x2: pixel (x,y) = value 10*y + x on all three channels
+        let mut data = Vec::new();
+        for y in 0..2u16 {
+            for x in 0..3u16 {
+                data.extend_from_slice(&[10 * y + x; 3]);
+            }
+        }
+        Rgb16 { w: 3, h: 2, data }
+    }
+
+    fn at(i: &Rgb16, x: usize, y: usize) -> u16 {
+        i.data[3 * (y * i.w as usize + x)]
+    }
+
+    #[test]
+    fn rotate_cw_moves_top_left_to_top_right() {
+        let r = rotate_rgb16(&sample(), 1);
+        assert_eq!((r.w, r.h), (2, 3));
+        assert_eq!(at(&r, 1, 0), 0); // (0,0) -> top-right corner
+        assert_eq!(at(&r, 0, 0), 10); // bottom-left -> top-left
+        assert_eq!(at(&r, 1, 2), 2); // top-right -> bottom-right
+    }
+
+    #[test]
+    fn four_quarter_turns_is_identity_and_180_matches_two() {
+        let s = sample();
+        let mut r = s.clone();
+        for _ in 0..4 {
+            r = rotate_rgb16(&r, 1);
+        }
+        assert_eq!(r.data, s.data);
+        assert_eq!(
+            rotate_rgb16(&s, 2).data,
+            rotate_rgb16(&rotate_rgb16(&s, 1), 1).data
+        );
+        assert_eq!(
+            rotate_rgb16(&s, 3).data,
+            rotate_rgb16(&rotate_rgb16(&rotate_rgb16(&s, 1), 1), 1).data
+        );
+    }
+
+    #[test]
+    fn flip_mirrors_rows() {
+        let f = flip_horizontal_rgb16(&sample());
+        assert_eq!(at(&f, 0, 0), 2);
+        assert_eq!(at(&f, 2, 1), 10);
     }
 }

@@ -979,7 +979,7 @@ pub fn parse_preset(text: &str) -> Result<ParsedPreset, String> {
 
     let mut ignored: Vec<&'static str> = Vec::new();
     for (key, label) in UNSUPPORTED {
-        if get(key).map_or(false, |v| v.abs() > 1e-6) && !ignored.contains(&label) {
+        if get(key).is_some_and(|v| v.abs() > 1e-6) && !ignored.contains(&label) {
             ignored.push(label);
         }
     }

@@ -97,7 +97,7 @@ fn table() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
 }
 
 /// Text in the current language.
-pub fn t<'a>(en: &'a str) -> &'a str {
+pub fn t(en: &str) -> &str {
     match lang() {
         Lang::En => en,
         l => match table().get(en) {

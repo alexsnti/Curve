@@ -91,7 +91,7 @@ pub fn build_srgb_gamma_icc() -> Vec<u8> {
         let start = tags_data.len();
         tags_data.extend_from_slice(bytes);
         data_offsets.push((HDR + tag_table_size + start, bytes.len()));
-        while tags_data.len() % 4 != 0 {
+        while !tags_data.len().is_multiple_of(4) {
             tags_data.push(0);
         }
     }
@@ -327,7 +327,7 @@ pub fn save_tiff_rgb16_icc(
 }
 
 fn align2(pos: u32) -> u32 {
-    (pos + 1) / 2 * 2
+    pos.div_ceil(2) * 2
 }
 
 /// Byte-slice reinterpretation of a u16 sample buffer (native little-endian).
