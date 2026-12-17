@@ -15,7 +15,7 @@ fn longest_run(on: &[bool]) -> Option<(usize, usize)> {
         match (v, cur_start) {
             (true, None) => cur_start = Some(i),
             (false, Some(s)) => {
-                if best.map_or(true, |(a, b)| i - s > b - a) {
+                if best.is_none_or(|(a, b)| i - s > b - a) {
                     best = Some((s, i));
                 }
                 cur_start = None;
@@ -24,7 +24,7 @@ fn longest_run(on: &[bool]) -> Option<(usize, usize)> {
         }
     }
     if let Some(s) = cur_start {
-        if best.map_or(true, |(a, b)| on.len() - s > b - a) {
+        if best.is_none_or(|(a, b)| on.len() - s > b - a) {
             best = Some((s, on.len()));
         }
     }

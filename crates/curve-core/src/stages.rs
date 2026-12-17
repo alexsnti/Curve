@@ -207,7 +207,7 @@ pub fn value_quantile(img: &Image3, q: f32) -> [f32; 3] {
         .data
         .par_chunks(n)
         .enumerate()
-        .map(|(c, plane)| slice_quantile(plane.par_iter().copied(), n, q))
+        .map(|(_c, plane)| slice_quantile(plane.par_iter().copied(), n, q))
         .collect();
     [vals[0], vals[1], vals[2]]
 }
@@ -278,7 +278,7 @@ pub fn detect_border_mask(img: &Image3) -> Option<(Vec<u8>, Vec<f32>)> {
 
     // Otsu: if the image is not bimodal (extreme threshold), no reliable border
     let thr = otsu_threshold(&y);
-    if thr < 0.05 || thr > 0.85 {
+    if !(0.05..=0.85).contains(&thr) {
         return None;
     }
     let thr_lo = thr * 0.85;
@@ -599,7 +599,7 @@ mod tests {
         let n = img.plane_len();
         for i in 0..n {
             let (x, y) = (i % w as usize, (i / w as usize) % h as usize);
-            let border = (x < 8 || x >= w as usize - 8 || y < 8 || y >= h as usize - 8);
+            let border = x < 8 || x >= w as usize - 8 || y < 8 || y >= h as usize - 8;
             let v = if border {
                 0.9
             } else {

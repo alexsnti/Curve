@@ -33,16 +33,13 @@ fn main() {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&a[1])
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.extension()
-                .map_or(false, |e| e.eq_ignore_ascii_case("raf"))
-        })
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("raf")))
         .collect();
     files.sort();
 
     let cell = 300usize;
     let cols = 4usize;
-    let rows = (files.len() + cols - 1) / cols;
+    let rows = files.len().div_ceil(cols);
     let (sw, sh) = (cols * cell, rows * cell);
     let mut sheet = vec![0u16; 3 * sw * sh];
 

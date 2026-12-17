@@ -19,3 +19,11 @@ opt-level = 3
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+
+# Style lints that fight numeric/pixel code more than they help: indexed loops over
+# parallel buffers are clearer than zipped iterators, and the render/UI helpers take
+# many scalar parameters on purpose.
+[workspace.lints.clippy]
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+field_reassign_with_default = "allow"

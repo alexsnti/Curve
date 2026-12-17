@@ -349,7 +349,7 @@ fn run_calib(
     }
 
     if let Some(path) = out {
-        std::fs::write(&path, calib_json(&rep, fitted.as_ref()))?;
+        std::fs::write(&path, calib_json(rep, fitted.as_ref()))?;
         eprintln!("wrote {}", path.display());
     }
     Ok(())

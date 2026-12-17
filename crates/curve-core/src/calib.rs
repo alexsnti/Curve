@@ -58,7 +58,7 @@ pub fn rgb_to_xyz(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     (
         0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * b,
         0.212_672_9 * r + 0.715_152_2 * g + 0.072_175_0 * b,
-        0.019_333_9 * r + 0.119_192_0 * g + 0.950_304_1 * b,
+        0.019_333_9 * r + 0.119_192 * g + 0.950_304_1 * b,
     )
 }
 
@@ -443,7 +443,7 @@ pub fn evaluate(measured_enc: &[[f32; 3]; 24], trc: Trc) -> Report {
             de00,
             d_l: lab.l - lab_ref.l,
             d_c: c_m - c_r,
-            d_h: d_h,
+            d_h,
         });
     }
     let mean = des.iter().sum::<f32>() / des.len() as f32;

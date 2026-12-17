@@ -88,7 +88,7 @@ fn heal_one(img: &mut Image3, s: Spot) {
                 .zip(c.iter())
                 .map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>())
                 .sum();
-            if best.as_ref().map_or(true, |b| score < b.0) {
+            if best.as_ref().is_none_or(|b| score < b.0) {
                 best = Some((score, qx, qy, c));
             }
         }

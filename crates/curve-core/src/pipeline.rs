@@ -615,7 +615,6 @@ impl Stage for EncodeOutput {
 mod tests {
     use super::*;
     use crate::image::Image3;
-    use crate::stages::WBMode;
 
     /// Physical negative: D_c = d_min_c + gamma_c·log10(H/H_min). A bright
     /// scene gives a DENSE film (dark scan). Different layer gammas.

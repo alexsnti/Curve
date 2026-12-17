@@ -117,7 +117,11 @@ pub fn body(s: &Settings) -> String {
 pub fn to_text(name: &str, s: &Settings) -> String {
     // a line break in the name would end the line: keep it on one line
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
-    format!("{HEADER}\nversion = 1\nname = {}\n{}\n", name.trim(), body(s))
+    format!(
+        "{HEADER}\nversion = 1\nname = {}\n{}\n",
+        name.trim(),
+        body(s)
+    )
 }
 
 fn parse_floats<const N: usize>(v: &str) -> Option<[f32; N]> {
@@ -229,16 +233,12 @@ pub fn parse(text: &str, base: &Settings) -> Result<(String, Settings), String> 
                     s.look.sat = a.map(|x| x.clamp(-0.5, 0.5));
                 }
             }
-            "look_contrast" => {
-                s.look.contrast = parse_f32(v, 0.2, 3.0).unwrap_or(s.look.contrast)
-            }
+            "look_contrast" => s.look.contrast = parse_f32(v, 0.2, 3.0).unwrap_or(s.look.contrast),
             "look_gamma" => s.look.gamma = parse_f32(v, 0.2, 3.0).unwrap_or(s.look.gamma),
             "look_tint" => s.look.tint = parse_f32(v, -30.0, 30.0).unwrap_or(s.look.tint),
             "look_chroma" => s.look.chroma = parse_f32(v, -0.5, 0.5).unwrap_or(s.look.chroma),
             "look_warmth" => s.look.warmth = parse_f32(v, -1.0, 1.0).unwrap_or(s.look.warmth),
-            "look_magenta" => {
-                s.look.magenta = parse_f32(v, -1.0, 1.0).unwrap_or(s.look.magenta)
-            }
+            "look_magenta" => s.look.magenta = parse_f32(v, -1.0, 1.0).unwrap_or(s.look.magenta),
             "paper" => paper_name = Some(v.to_string()),
             "paper_model" => {
                 if let Some(a) = parse_floats::<24>(v) {
@@ -273,7 +273,8 @@ pub fn parse(text: &str, base: &Settings) -> Result<(String, Settings), String> 
             }
             "print_unmix" => {
                 if let Some(a) = parse_floats::<9>(v) {
-                    s.print.neg_unmix = [[a[0], a[1], a[2]], [a[3], a[4], a[5]], [a[6], a[7], a[8]]];
+                    s.print.neg_unmix =
+                        [[a[0], a[1], a[2]], [a[3], a[4], a[5]], [a[6], a[7], a[8]]];
                 }
             }
             "print_auto" => s.print_auto = parse_bool(v).unwrap_or(s.print_auto),

@@ -43,10 +43,8 @@ fn expose_negative() -> (Image3, calib::Corners) {
     let mut img = Image3::new(w, h);
     for y in 0..h as usize {
         for x in 0..w as usize {
-            let scene = if x >= BORDER
-                && x < BORDER + COLS * CELL
-                && y >= BORDER
-                && y < BORDER + ROWS * CELL
+            let scene = if (BORDER..BORDER + COLS * CELL).contains(&x)
+                && (BORDER..BORDER + ROWS * CELL).contains(&y)
             {
                 cc24_linear((y - BORDER) / CELL, (x - BORDER) / CELL)
             } else {

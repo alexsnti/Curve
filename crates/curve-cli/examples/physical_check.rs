@@ -29,7 +29,11 @@ fn main() {
             // bottom row: film border (unexposed)
             let border = y >= h as usize - 6;
             for c in 0..3 {
-                let log_h = if border { 0.0 } else { (ev + 6.0) * 0.30103 }; // log10(H/H_min)
+                let log_h = if border {
+                    0.0
+                } else {
+                    (ev + 6.0) * std::f32::consts::LOG10_2
+                }; // log10(H/H_min)
                 let d = d_min[c] + gamma[c] * log_h;
                 img.data[c * n + y * w as usize + x] = 10f32.powf(-d);
             }

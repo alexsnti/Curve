@@ -30,7 +30,8 @@ pub use print::{
     SPEKTRAFILM_CREDIT,
 };
 pub use retouch::{
-    identity_curve, parse_preset, preset_to_xmp, ParsedPreset, Retouch, RetouchApply, HSL_BANDS, MAX_PRESET_BYTES,
+    identity_curve, parse_preset, preset_to_xmp, ParsedPreset, Retouch, RetouchApply, HSL_BANDS,
+    MAX_PRESET_BYTES,
 };
 pub use stages::{
     analyze, dark_quantile_excluding_spike, density, luminance_map, ColorModel, ConvertOptions,
