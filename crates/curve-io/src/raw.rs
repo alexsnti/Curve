@@ -143,7 +143,7 @@ fn build_camera_to_srgb(cam_to_xyz: &[[f32; 4]; 3], wb: &[f32; 4]) -> Option<Mat
 
 /// Applies the camera->sRGB matrix to an interleaved RGB16 buffer (in place).
 fn apply_matrix(mut data: Vec<u16>, m: &Mat3) -> Vec<u16> {
-    for chunk in data.chunks_exact_mut(3) {
+    for chunk in data.as_chunks_mut::<3>().0 {
         let v = [
             chunk[0] as f32 / 65535.0,
             chunk[1] as f32 / 65535.0,

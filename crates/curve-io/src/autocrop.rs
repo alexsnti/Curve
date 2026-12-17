@@ -40,7 +40,9 @@ pub fn detect_frame(img: &Rgb16) -> Option<CropNorm> {
     }
     let lum: Vec<f32> = th
         .data
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|c| (c[0] as f32 + c[1] as f32 + c[2] as f32) / (3.0 * 65535.0))
         .collect();
 

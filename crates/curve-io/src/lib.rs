@@ -211,7 +211,9 @@ pub fn read_raw16_bin(path: &Path) -> Result<Rgb16, Box<dyn Error + Send + Sync>
         .into());
     }
     let pix: Vec<u16> = data[12..]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
         .collect();
     Ok(Rgb16 { w, h, data: pix })
@@ -252,7 +254,9 @@ pub fn save_rgb16(path: &Path, img: &Rgb16) -> Result<(), Box<dyn Error + Send +
         Some("jpg") | Some("jpeg") => {
             let buf8: Vec<u8> = img
                 .data
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .flat_map(|c| [(c[0] >> 8) as u8, (c[1] >> 8) as u8, (c[2] >> 8) as u8])
                 .collect();
             let buf: ImageBuffer<Rgb<u8>, Vec<u8>> =

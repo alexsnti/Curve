@@ -675,13 +675,10 @@ fn parse_number(s: &str) -> Option<f32> {
 
 fn parse_pairs(nums: &[f32]) -> Vec<(f32, f32)> {
     let mut pts: Vec<(f32, f32)> = nums
-        .chunks_exact(2)
-        .map(|p| {
-            (
-                (p[0] / 255.0).clamp(0.0, 1.0),
-                (p[1] / 255.0).clamp(0.0, 1.0),
-            )
-        })
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[x, y]| ((x / 255.0).clamp(0.0, 1.0), (y / 255.0).clamp(0.0, 1.0)))
         .collect();
     pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     pts.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4);
