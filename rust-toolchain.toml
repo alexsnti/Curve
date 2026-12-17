@@ -1,0 +1,7 @@
+# Pinned so that a new Rust release (and its new clippy lints) never breaks CI or the
+# release build by surprise. To upgrade: change the version here and in
+# .github/workflows/*.yml (`toolchain:`), fix what the new clippy reports, merge.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
